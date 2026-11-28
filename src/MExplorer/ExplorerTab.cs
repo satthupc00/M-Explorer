@@ -173,17 +173,52 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         Marshal.Release(p);
         var menu = Shell.CreatePopupMenu();
         var verb = Marshal.StringToHGlobalAnsi("NewFolder");
+        // ghi lại các thư mục đang có để tìm ra thư mục vừa tạo
+        string[] before = Array.Empty<string>();
+        try { if (Shell.IsFileSystemPath(Path)) before = Directory.GetDirectories(Path); } catch { }
         try
         {
+            // gắn menu với khung file: Windows sẽ tự chọn thư mục mới và vào chế độ đổi tên (như Explorer)
+            try { ((IObjectWithSite)cm).SetSite(sv); } catch { }
             cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0);
             sv.GetWindow(out var hwnd);
             var ci = new CMINVOKECOMMANDINFO { cbSize = Marshal.SizeOf<CMINVOKECOMMANDINFO>(), hwnd = hwnd, lpVerb = verb, nShow = 1 };
             int hr = cm.InvokeCommand(ref ci);
             if (hr != 0) Log.Write($"NewFolder hr=0x{hr:X8}");
+            else RenameNew(before, 0);
             return hr == 0;
         }
         catch (Exception ex) { Log.Write("NewFolder: " + ex.Message); return false; }
-        finally { Marshal.FreeHGlobal(verb); Shell.DestroyMenu(menu); Marshal.ReleaseComObject(cm); }
+        finally
+        {
+            try { ((IObjectWithSite)cm).SetSite(null); } catch { }
+            Marshal.FreeHGlobal(verb); Shell.DestroyMenu(menu); Marshal.ReleaseComObject(cm);
+        }
+    }
+
+    /// Dự phòng: nếu Windows chưa tự vào chế độ đổi tên, tự tìm thư mục mới rồi chọn + đổi tên.
+    void RenameNew(string[] before, int attempt)
+    {
+        if (attempt > 25 || before.Length == 0 && !Shell.IsFileSystemPath(Path)) return;
+        var t = new System.Windows.Forms.Timer { Interval = 80 };
+        t.Tick += (_, _) =>
+        {
+            t.Stop(); t.Dispose();
+            try
+            {
+                if (Shell.ClassName(Shell.GetFocus()) == "Edit") return;   // đã đang đổi tên
+                var created = Directory.GetDirectories(Path).Except(before, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+                var sv = View();
+                var pidl = created == null ? IntPtr.Zero : Shell.Parse(created);
+                bool ok = false;
+                if (sv != null && pidl != IntPtr.Zero)
+                    ok = sv.SelectItem(Shell.ILFindLastID(pidl), 0x3 /*EDIT*/ | 0x4 | 0x8 | 0x10) == 0;
+                Shell.Free(pidl);
+                if (!ok) RenameNew(before, attempt + 1);
+            }
+            catch { }
+        };
+        t.Start();
     }
 
     // Kiểu xem giống Explorer: tên → (FOLDERVIEWMODE, cỡ icon)

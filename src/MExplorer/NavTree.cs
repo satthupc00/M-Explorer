@@ -197,6 +197,15 @@ public sealed class NavTree : INameSpaceTreeControlEvents, IDisposable
         finally { _syncing = false; }
     }
 
+    /// Điểm giữa của 1 mục trên màn hình (dùng cho tự kiểm tra bấm chuột thật).
+    public Point? ItemScreenPoint(string path)
+    {
+        var it = Item(path);
+        if (_tree == null || it == null || _tree.GetItemRect(it, out var r) != 0) return null;
+        var o = Host.PointToScreen(Point.Empty);
+        return new Point(o.X + r.Left + Math.Min(60, (r.Right - r.Left) / 2), o.Y + (r.Top + r.Bottom) / 2);
+    }
+
     /// Đường dẫn mục đang chọn trong cây (dùng cho tự kiểm tra).
     public string Selected()
     {
@@ -210,15 +219,19 @@ public sealed class NavTree : INameSpaceTreeControlEvents, IDisposable
     }
 
     // ---- sự kiện của cây ----
+    // Lưu ý: các sự kiện "đang đổi" (Changing / Before…) mà trả mã lỗi thì cây sẽ CHẶN thao tác,
+    // nên chúng phải trả S_OK. Chỉ trả S_FALSE / E_NOTIMPL ở những chỗ muốn Windows làm mặc định.
+    const int S_OK = 0, S_FALSE = 1;
+
     public int OnItemClick(IShellItem psi, uint hit, uint click)
     {
         if ((click & 0x3) == 0x2)   // chuột giữa: mở tab mới
         {
             var p = PathOf(psi);
             if (p.Length > 0) Open?.Invoke(p, true);
-            return 0;
+            return S_OK;
         }
-        return E_NOTIMPL;
+        return S_FALSE;
     }
 
     public int OnSelectionChanged(IShellItemArray sel)
@@ -237,21 +250,21 @@ public sealed class NavTree : INameSpaceTreeControlEvents, IDisposable
         return 0;
     }
 
-    public int OnPropertyItemCommit(IShellItem psi) => E_NOTIMPL;
-    public int OnItemStateChanging(IShellItem psi, uint m, uint s) => E_NOTIMPL;
-    public int OnItemStateChanged(IShellItem psi, uint m, uint s) => E_NOTIMPL;
-    public int OnKeyboardInput(uint uMsg, IntPtr w, IntPtr l) => 1; // S_FALSE: để cây tự xử lý phím
-    public int OnBeforeExpand(IShellItem psi) => E_NOTIMPL;
-    public int OnAfterExpand(IShellItem psi) => E_NOTIMPL;
-    public int OnBeginLabelEdit(IShellItem psi) => E_NOTIMPL;
-    public int OnEndLabelEdit(IShellItem psi) => E_NOTIMPL;
+    public int OnPropertyItemCommit(IShellItem psi) => S_FALSE;
+    public int OnItemStateChanging(IShellItem psi, uint m, uint s) => S_OK;
+    public int OnItemStateChanged(IShellItem psi, uint m, uint s) => S_OK;
+    public int OnKeyboardInput(uint uMsg, IntPtr w, IntPtr l) => S_FALSE; // để cây tự xử lý phím
+    public int OnBeforeExpand(IShellItem psi) => S_OK;
+    public int OnAfterExpand(IShellItem psi) => S_OK;
+    public int OnBeginLabelEdit(IShellItem psi) => S_OK;
+    public int OnEndLabelEdit(IShellItem psi) => S_OK;
     public int OnGetToolTip(IShellItem psi, IntPtr tip, int cch) => E_NOTIMPL;
-    public int OnBeforeItemDelete(IShellItem psi) => E_NOTIMPL;
-    public int OnItemAdded(IShellItem psi, int root) => E_NOTIMPL;
-    public int OnItemDeleted(IShellItem psi, int root) => E_NOTIMPL;
+    public int OnBeforeItemDelete(IShellItem psi) => S_OK;
+    public int OnItemAdded(IShellItem psi, int root) => S_OK;
+    public int OnItemDeleted(IShellItem psi, int root) => S_OK;
     public int OnBeforeContextMenu(IShellItem psi, ref Guid riid, out IntPtr ppv) { ppv = IntPtr.Zero; return E_NOTIMPL; }
     public int OnAfterContextMenu(IShellItem psi, IntPtr pcm, ref Guid riid, out IntPtr ppv) { ppv = IntPtr.Zero; return E_NOTIMPL; }
-    public int OnBeforeStateImageChange(IShellItem psi) => E_NOTIMPL;
+    public int OnBeforeStateImageChange(IShellItem psi) => S_OK;
     public int OnGetDefaultIconIndex(IShellItem psi, out int a, out int b) { a = b = 0; return E_NOTIMPL; }
 
     public void Dispose()

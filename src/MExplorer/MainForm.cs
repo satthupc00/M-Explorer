@@ -902,14 +902,31 @@ public sealed class MainForm : Form, IMessageFilter
                     case 9: if (second != null && second != this) TabDrag.DropOn(second, second._active!, this, 0); return;
                     case 10: Log.Write($"SMOKE merged tabs={_tabs.Count} windows={App.Windows.Count} firstTab={_tabs[0].Title}"); Go(nf, false); return;
                     case 11: Log.Write("SMOKE newFolder=" + _active?.NewFolder()); return;
-                    case 12: Log.Write("SMOKE newFolderExists=" + Directory.GetDirectories(nf).Length + " " + string.Join("|", Directory.GetDirectories(nf).Select(Path.GetFileName))); SendKeys.SendWait("{ESC}"); return;
+                    case 12:
+                        Log.Write("SMOKE newFolderExists=" + Directory.GetDirectories(nf).Length + " " + string.Join("|", Directory.GetDirectories(nf).Select(Path.GetFileName)) +
+                                  " focus=" + Shell.ClassName(Shell.GetFocus()));
+                        SendKeys.SendWait("{ESC}"); return;
                     case 13: _active?.SetView("large"); return;
                     case 14: Log.Write("SMOKE viewAfterLarge=" + _active?.GetView()); _active?.SetView("details"); Go(@"C:\", false); return;
                     case 15:
                         Log.Write("SMOKE select=" + _active?.SelectChild(Environment.GetFolderPath(Environment.SpecialFolder.Windows)));
                         BringUp(); _active?.FocusView(); SendKeys.SendWait("{ENTER}"); return;
-                    case 16: Log.Write($"SMOKE inViewOpen path={_active?.Path} tabs={_tabs.Count}"); return;
-                    case 17: _settings.Theme = "dark"; App.ApplyTheme(); return;
+                    case 16:
+                        {
+                            Log.Write($"SMOKE inViewOpen path={_active?.Path} tabs={_tabs.Count}");
+                            // bấm chuột thật vào ổ C: trong cây bên trái
+                            var pt = _nav.ItemScreenPoint(@"C:\");
+                            Log.Write($"SMOKE treeClick at={pt}");
+                            if (pt != null)
+                            {
+                                BringUp();
+                                Cursor.Position = pt.Value;
+                                Shell.mouse_event(0x2, 0, 0, 0, UIntPtr.Zero);
+                                Shell.mouse_event(0x4, 0, 0, 0, UIntPtr.Zero);
+                            }
+                            return;
+                        }
+                    case 17: Log.Write($"SMOKE afterTreeClick path={_active?.Path} tree={_nav.Selected()}"); _settings.Theme = "dark"; App.ApplyTheme(); return;
                     case 18: SmokeShot("dark2").Dispose(); LogChildren(); return;
                 }
                 t.Stop();
