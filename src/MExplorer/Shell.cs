@@ -1,0 +1,161 @@
+using System.Runtime.InteropServices;
+
+namespace MExplorer;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct RECT { public int Left, Top, Right, Bottom; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct POINT { public int X, Y; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
+
+[StructLayout(LayoutKind.Sequential)]
+public struct FOLDERSETTINGS { public uint ViewMode; public uint fFlags; }
+
+[ComImport, Guid("dfd3b6b5-c10c-4be9-85f6-a66969f402f6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IExplorerBrowser
+{
+    [PreserveSig] int Initialize(IntPtr hwndParent, ref RECT prc, ref FOLDERSETTINGS pfs);
+    [PreserveSig] int Destroy();
+    [PreserveSig] int SetRect(IntPtr phdwp, RECT rcBrowser);
+    [PreserveSig] int SetPropertyBag([MarshalAs(UnmanagedType.LPWStr)] string pszPropertyBag);
+    [PreserveSig] int SetEmptyText([MarshalAs(UnmanagedType.LPWStr)] string pszEmptyText);
+    [PreserveSig] int SetFolderSettings(ref FOLDERSETTINGS pfs);
+    [PreserveSig] int Advise(IExplorerBrowserEvents psbe, out uint pdwCookie);
+    [PreserveSig] int Unadvise(uint dwCookie);
+    [PreserveSig] int SetOptions(int dwFlag);
+    [PreserveSig] int GetOptions(out int pdwFlag);
+    [PreserveSig] int BrowseToIDList(IntPtr pidl, uint uFlags);
+    [PreserveSig] int BrowseToObject([MarshalAs(UnmanagedType.IUnknown)] object punk, uint uFlags);
+    [PreserveSig] int FillFromObject([MarshalAs(UnmanagedType.IUnknown)] object punk, int dwFlags);
+    [PreserveSig] int RemoveAll();
+    [PreserveSig] int GetCurrentView(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppv);
+}
+
+[ComImport, Guid("361bbdc7-e6ee-4e13-be58-58e2240c810f"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IExplorerBrowserEvents
+{
+    [PreserveSig] int OnNavigationPending(IntPtr pidlFolder);
+    [PreserveSig] int OnViewCreated([MarshalAs(UnmanagedType.IUnknown)] object psv);
+    [PreserveSig] int OnNavigationComplete(IntPtr pidlFolder);
+    [PreserveSig] int OnNavigationFailed(IntPtr pidlFolder);
+}
+
+[ComImport, Guid("68284faa-6a48-11d0-8c78-00c04fd918b4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IInputObject
+{
+    [PreserveSig] int UIActivateIO([MarshalAs(UnmanagedType.Bool)] bool fActivate, ref MSG pMsg);
+    [PreserveSig] int HasFocusIO();
+    [PreserveSig] int TranslateAcceleratorIO(ref MSG pMsg);
+}
+
+// Chỉ khai báo tới Refresh (các hàm sau không dùng)
+[ComImport, Guid("000214E3-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IShellView
+{
+    [PreserveSig] int GetWindow(out IntPtr phwnd);
+    [PreserveSig] int ContextSensitiveHelp([MarshalAs(UnmanagedType.Bool)] bool fEnterMode);
+    [PreserveSig] int TranslateAccelerator(ref MSG pmsg);
+    [PreserveSig] int EnableModeless([MarshalAs(UnmanagedType.Bool)] bool fEnable);
+    [PreserveSig] int UIActivate(uint uState);
+    [PreserveSig] int Refresh();
+}
+
+// Chỉ khai báo tới ItemCount
+[ComImport, Guid("cde725b0-ccc9-4519-917e-325d72fab4ce"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IFolderView
+{
+    [PreserveSig] int GetCurrentViewMode(out uint pViewMode);
+    [PreserveSig] int SetCurrentViewMode(uint ViewMode);
+    [PreserveSig] int GetFolder(ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object? ppv);
+    [PreserveSig] int Item(int iItemIndex, out IntPtr ppidl);
+    [PreserveSig] int ItemCount(uint uFlags, out int pcItems);
+}
+
+public static class Shell
+{
+    public const string ThisPC = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+    public static readonly Guid CLSID_ExplorerBrowser = new("71f96385-ddd6-48d3-a0c1-ae06e8b055fb");
+    public static Guid IID_IShellView = new("000214E3-0000-0000-C000-000000000046");
+    public static Guid IID_IFolderView = new("cde725b0-ccc9-4519-917e-325d72fab4ce");
+
+    public const uint SBSP_ABSOLUTE = 0x0000, SBSP_PARENT = 0x2000;
+    public const int EBO_NOBORDER = 0x40;
+    public const uint SIGDN_NORMALDISPLAY = 0, SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    static extern int SHParseDisplayName(string pszName, IntPtr pbc, out IntPtr ppidl, uint sfgaoIn, out uint psfgaoOut);
+    [DllImport("shell32.dll")]
+    static extern int SHGetNameFromIDList(IntPtr pidl, uint sigdnName, out IntPtr ppszName);
+
+    [DllImport("user32.dll")] public static extern IntPtr GetFocus();
+    [DllImport("user32.dll")] public static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, char[] buf, int max);
+    [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern int GetSystemMetricsForDpi(int index, uint dpi);
+    [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetPreferredAppMode(int mode);
+    [DllImport("uxtheme.dll", EntryPoint = "#136")] static extern void FlushMenuThemes();
+
+    /// Cho phép khung file + menu theo chế độ tối của Windows (nếu Windows đang bật Dark).
+    public static void AllowDarkMode()
+    {
+        try { if (Environment.OSVersion.Version.Build >= 17763) { SetPreferredAppMode(1); FlushMenuThemes(); } }
+        catch (Exception ex) { Log.Write("AllowDarkMode: " + ex.Message); }
+    }
+
+    public static IntPtr Parse(string path)
+    {
+        return SHParseDisplayName(path, IntPtr.Zero, out var pidl, 0, out _) == 0 ? pidl : IntPtr.Zero;
+    }
+
+    public static void Free(IntPtr pidl) { if (pidl != IntPtr.Zero) Marshal.FreeCoTaskMem(pidl); }
+
+    public static string Name(IntPtr pidl, uint sigdn)
+    {
+        if (pidl == IntPtr.Zero) return "";
+        if (SHGetNameFromIDList(pidl, sigdn, out var p) != 0 || p == IntPtr.Zero) return "";
+        try { return Marshal.PtrToStringUni(p) ?? ""; } finally { Marshal.FreeCoTaskMem(p); }
+    }
+
+    public static string DisplayName(string path)
+    {
+        var pidl = Parse(path);
+        try { return Name(pidl, SIGDN_NORMALDISPLAY); } finally { Free(pidl); }
+    }
+
+    public static string ClassName(IntPtr hwnd)
+    {
+        var buf = new char[64];
+        int n = GetClassName(hwnd, buf, buf.Length);
+        return new string(buf, 0, Math.Max(0, n));
+    }
+
+    public static bool IsFileSystemPath(string p) =>
+        p.Length >= 3 && ((char.IsLetter(p[0]) && p[1] == ':' && p[2] == '\\') || p.StartsWith(@"\\"));
+}
+
+public static class Log
+{
+    static readonly object Gate = new();
+    public static string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MExplorer");
+    public static void Write(string line)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                Directory.CreateDirectory(Dir);
+                var f = Path.Combine(Dir, "log.txt");
+                if (File.Exists(f) && new FileInfo(f).Length > 512 * 1024) File.Delete(f);
+                File.AppendAllText(f, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
+            }
+        }
+        catch { }
+    }
+}

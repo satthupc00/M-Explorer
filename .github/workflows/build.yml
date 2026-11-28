@@ -1,0 +1,94 @@
+name: Build
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO_URL: https://github.com/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (Select-Xml -Path src/MExplorer/MExplorer.csproj -XPath '//Version').Node.InnerText
+          "version=$v" >> $env:GITHUB_OUTPUT
+          gh release view "v$v" --repo $env:GITHUB_REPOSITORY *> $null
+          $exists = $LASTEXITCODE -eq 0
+          "release=$(if ($exists) { 'no' } else { 'yes' })" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $v, release exists: $exists"
+          exit 0
+
+      - name: Publish
+        run: dotnet publish src/MExplorer/MExplorer.csproj -c Release -r win-x64 --self-contained true -o publish
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $dir = Join-Path $PWD 'smoke'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $p = Start-Process -FilePath publish\MExplorer.exe -ArgumentList '--smoke', "`"$dir`"", "`"$env:WINDIR`"" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host 'SMOKE TIMEOUT' }
+          if (Test-Path "$dir\log.txt") { Get-Content "$dir\log.txt" } else { Write-Host 'no log' }
+          if (Test-Path "$dir\smoke.png") {
+            Add-Type -AssemblyName System.Drawing
+            $img = [System.Drawing.Image]::FromFile("$dir\smoke.png")
+            $w = 960; $h = [int]($img.Height * $w / $img.Width)
+            $bmp = New-Object System.Drawing.Bitmap $img, $w, $h
+            $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+            $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+            $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 45L
+            $bmp.Save("$dir\smoke.jpg", $codec, $ep)
+            Write-Host '-----SMOKE-JPG-BEGIN-----'
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes("$dir\smoke.jpg"), 'InsertLineBreaks')
+            Write-Host '-----SMOKE-JPG-END-----'
+          }
+          if (-not (Select-String -Path "$dir\log.txt" -Pattern 'SMOKE webReady=True' -Quiet)) { throw 'Smoke test failed' }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: smoke
+          if-no-files-found: ignore
+
+      - name: Release notes
+        if: steps.ver.outputs.release == 'yes' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
+        shell: pwsh
+        run: |
+          $w = Get-Content src/MExplorer/wwwroot/whatsnew.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $out = @()
+          foreach ($g in @(@('Mới', $w.new), @('Cải thiện', $w.improved), @('Sửa lỗi', $w.fixed))) {
+            if ($g[1] -and $g[1].Count) { $out += "### $($g[0])"; $g[1] | ForEach-Object { $out += "- $_" }; $out += '' }
+          }
+          $out += 'Tải file **MExplorer-win-Setup.exe** bên dưới để cài. Created by Mondiro.'
+          [IO.File]::WriteAllLines("$PWD\release-notes.md", $out, (New-Object Text.UTF8Encoding $false))
+          Get-Content release-notes.md
+
+      - name: Pack and release
+        if: steps.ver.outputs.release == 'yes' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk --version 0.0.1298
+          vpk download github --repoUrl $env:REPO_URL --token $env:GH_TOKEN
+          if ($LASTEXITCODE -ne 0) { Write-Host 'No previous release to download (ok)'; $global:LASTEXITCODE = 0 }
+          vpk pack --packId MExplorer --packVersion ${{ steps.ver.outputs.version }} --packDir publish --mainExe MExplorer.exe `
+            --packTitle MExplorer --packAuthors Mondiro --icon src/MExplorer/app.ico --framework webview2 --releaseNotes release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
+          vpk upload github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --publish `
+            --releaseName "MExplorer v${{ steps.ver.outputs.version }}" --tag "v${{ steps.ver.outputs.version }}" --targetCommitish ${{ github.sha }}
+          if ($LASTEXITCODE -ne 0) { throw 'vpk upload failed' }

@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "date": "2026-11-28",
+  "new": [
+    "Mở nhiều thư mục bằng tab như Chrome, kéo để đổi chỗ tab",
+    "Thanh bookmark: bấm ngôi sao để ghim thư mục hay dùng",
+    "Khung file là Explorer thật của Windows: chuột phải, kéo thả, thumbnail như cũ",
+    "Nhớ các tab đang mở cho lần sau",
+    "Nút mở Folder Options gốc của Windows",
+    "Tự kiểm tra và cài bản cập nhật mới"
+  ],
+  "improved": [],
+  "fixed": []
+}
