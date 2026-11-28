@@ -1267,6 +1267,24 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_MX_SYNC:
         if (f) Sync(f);
         return 0;
+    case WM_NCHITTEST:
+    {
+        // Explorer coi vùng này là thanh tiêu đề của nó → báo là "nội dung" ở chỗ logo / tab / nút,
+        // để Windows giao cú bấm cho thanh MExplorer. Chỗ trống vẫn để kéo cửa sổ như cũ.
+        LRESULT r = Def(m, w, l);
+        if (f && f->bar && IsWindowVisible(f->bar))
+        {
+            POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(f->bar, &p);
+            RECT rc; GetClientRect(f->bar, &rc);
+            if (PtInRect(&rc, p))
+            {
+                if (!IsZoomed(h) && p.y < Scale(h, 4) && r == HTTOP) return r;   // viền trên: kéo giãn cửa sổ
+                int idx;
+                if (f->dragging || HitTest(f, p, &idx) != H_EMPTY) return HTCLIENT;
+            }
+        }
+        return r;
+    }
     case WM_TIMER:
         if (w == 0x4D58 && f) { Sync(f); return 0; }
         break;
@@ -1410,24 +1428,6 @@ static LRESULT CALLBACK KeyProc(int code, WPARAM w, LPARAM l)
     if (code == HC_ACTION && w == PM_REMOVE)
     {
         MSG* msg = (MSG*)l;
-        // Chuột trên thanh MExplorer: tự giao thẳng cho thanh, không để Explorer chặn mất
-        // (Explorer xử lý riêng chuột ở vùng thanh tiêu đề cũ của nó)
-        if (msg->hwnd && ((msg->message >= WM_MOUSEFIRST && msg->message <= WM_MOUSELAST) || msg->message == WM_MOUSELEAVE))
-        {
-            static int logged = 0;
-            if (msg->message != WM_MOUSEMOVE && logged < 40)
-            {
-                wchar_t cls[64]; GetClassNameW(msg->hwnd, cls, 64);
-                logged++; Log(L"msg 0x%X to %ls (%d,%d)", msg->message, cls, GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam));
-            }
-            if (IsClass(msg->hwnd, BAR_CLASS))
-            {
-                MSG copy = *msg;
-                msg->message = WM_NULL;
-                DispatchMessageW(&copy);
-                return CallNextHookEx(t_kbd, code, w, l);
-            }
-        }
         if (msg->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))
         {
             HWND root = msg->hwnd ? GetAncestor(msg->hwnd, GA_ROOT) : nullptr;
