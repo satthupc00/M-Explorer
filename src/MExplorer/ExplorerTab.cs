@@ -259,7 +259,9 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
             Marshal.Release(p);
             if (arr.GetCount(out var n) != 0 || n != 1 || arr.GetItemAt(0, out var it) != 0) return 1;
             // thư mục thật (kể cả ổ đĩa, thư mục đặc biệt); file zip để Windows tự xử lý như bình thường
-            if (it.GetAttributes(0x20000000 /*FOLDER*/ | 0x00400000 /*STREAM*/ | 0x00010000 /*LINK*/, out var a) != 0) return 1;
+            // GetAttributes trả S_FALSE (1) khi không có đủ mọi thuộc tính được hỏi → chỉ coi số âm là lỗi
+            if (it.GetAttributes(0x20000000 /*FOLDER*/ | 0x00400000 /*STREAM*/ | 0x00010000 /*LINK*/, out var a) < 0) return 1;
+            if (App.SmokeDir != null) Log.Write($"OnDefaultCommand attrs=0x{a:X8}");
             if ((a & 0x20000000) == 0 || (a & 0x00410000) != 0) return 1;
             if (it.GetDisplayName(Shell.SIGDN_DESKTOPABSOLUTEPARSING, out var np) != 0 || np == IntPtr.Zero) return 1;
             string path;
