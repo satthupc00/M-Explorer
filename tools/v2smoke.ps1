@@ -131,8 +131,9 @@ function Drag([int]$x0, [int]$y0, [int]$x1, [int]$y1) {
 $before = Tabs (LastState)
 Click 494 18
 $s = LastState; Write-Host "click +: $s"; Check ((Tabs $s) -eq $before + 1) 'chuột: bấm nút + mở tab mới'
+$t0 = (Get-Content $hookLog | Select-String 'STATE').Count
 Click 667 18
-$s = LastState; Write-Host "click x: $s"; Check ((Tabs $s) -eq $before) 'chuột: bấm nút x đóng tab'
+$s = LastState; Write-Host "click x: $s"; Check ((Get-Content $hookLog | Select-String 'STATE').Count -gt $t0 -and (Tabs $s) -eq $before) 'chuột: bấm nút x đóng tab'
 $first = if ((LastState) -match 'tabs=\[([^|\]*?)\*?( \||\])') { $Matches[1] } else { '' }
 Drag 100 18 400 18
 $s = LastState; Write-Host "drag: $s"; Check (-not ($s -match "tabs=\[$([regex]::Escape($first))")) 'chuột: kéo tab đổi chỗ'
@@ -148,7 +149,7 @@ Check $menu 'chuột: bấm logo mở menu'
 Shot $h 'mouse'
 
 Write-Host '----- hook.log -----'
-if (Test-Path $hookLog) { Get-Content $hookLog | Select-Object -Last 60 }
+if (Test-Path $hookLog) { Get-Content $hookLog | Select-Object -Last 90 }
 Write-Host '----- host log -----'
 Get-Content "$Dir\log.txt" -ErrorAction SilentlyContinue | Select-Object -Last 20
 Stop-Process -Id $hostProc.Id -Force -ErrorAction SilentlyContinue

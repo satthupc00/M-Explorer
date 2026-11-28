@@ -885,6 +885,8 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (!IsZoomed(f->hwnd) && p.y < Scale(h, 4) && !PtInRect(&f->closeRc, p) && !PtInRect(&f->maxRc, p) && !PtInRect(&f->minRc, p)) return HTTRANSPARENT; // viền trên: kéo giãn
         if (f->dragging) return HTCLIENT;
         int idx; Hit hit = HitTest(f, p, &idx);
+        static int nlog = 0;
+        if (nlog < 15 && hit != H_EMPTY) { nlog++; Log(L"bar hittest (%d,%d) hit=%d", p.x, p.y, (int)hit); }
         return hit == H_EMPTY ? HTTRANSPARENT : HTCLIENT;   // chỗ trống → kéo / double-click cửa sổ như thanh tiêu đề
     }
     case WM_MOUSEMOVE:
@@ -1408,6 +1410,24 @@ static LRESULT CALLBACK KeyProc(int code, WPARAM w, LPARAM l)
     if (code == HC_ACTION && w == PM_REMOVE)
     {
         MSG* msg = (MSG*)l;
+        // Chuột trên thanh MExplorer: tự giao thẳng cho thanh, không để Explorer chặn mất
+        // (Explorer xử lý riêng chuột ở vùng thanh tiêu đề cũ của nó)
+        if (msg->hwnd && ((msg->message >= WM_MOUSEFIRST && msg->message <= WM_MOUSELAST) || msg->message == WM_MOUSELEAVE))
+        {
+            static int logged = 0;
+            if (msg->message != WM_MOUSEMOVE && logged < 40)
+            {
+                wchar_t cls[64]; GetClassNameW(msg->hwnd, cls, 64);
+                logged++; Log(L"msg 0x%X to %ls (%d,%d)", msg->message, cls, GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam));
+            }
+            if (IsClass(msg->hwnd, BAR_CLASS))
+            {
+                MSG copy = *msg;
+                msg->message = WM_NULL;
+                DispatchMessageW(&copy);
+                return CallNextHookEx(t_kbd, code, w, l);
+            }
+        }
         if (msg->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))
         {
             HWND root = msg->hwnd ? GetAncestor(msg->hwnd, GA_ROOT) : nullptr;
