@@ -2,7 +2,7 @@
   "version": "1.2.0",
   "date": "2026-11-28",
   "new": [
-    "Cây thư mục bên trái là cây thật của Windows, tự mở tới thư mục đang xem (theo cài đặt Expand to open folder)",
+    "Cây thư mục bên trái là cây thật của Windows, tự mở tới thư mục đang xem (theo cài đặt Expand to open folder); kéo thanh giữa để đổi độ rộng",
     "Nút đổi kiểu xem ở góc dưới phải: Chi tiết, Icon lớn và menu đủ 8 kiểu như Explorer",
     "Ctrl + N tạo thư mục mới",
     "Tuỳ chọn mở thư mục từ app khác (desktop, trình duyệt, phần mềm…) bằng MExplorer"
@@ -17,6 +17,7 @@
     "Đóng tab cuối cùng thì đóng luôn cửa sổ"
   ],
   "fixed": [
-    "Ctrl + N không còn mở cửa sổ Explorer gốc"
+    "Ctrl + N không còn mở cửa sổ Explorer gốc",
+    "Đổi giao diện Sáng ↔ Tối thì khung file đổi màu theo ngay"
   ]
 }
