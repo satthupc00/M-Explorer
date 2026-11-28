@@ -599,22 +599,68 @@ public sealed class MainForm : Form, IMessageFilter
 
     // ------------------------------------------------------------------ tự kiểm tra khi build (CI)
 
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lParam);
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+
+    string SmokeState()
+    {
+        var (total, sel) = _active?.Counts() ?? (-2, 0);
+        return $"tabs={_tabs.Count} created={_active?.Created} path={_active?.Path} title={_active?.Title} items={total} back={_active?.CanBack} fwd={_active?.CanForward} " +
+               $"marks={_settings.Bookmarks.Count} hostVisible={_active?.Host.Visible} host={_active?.Host.Bounds}";
+    }
+
     void StartSmoke()
     {
-        var t = new System.Windows.Forms.Timer { Interval = 9000 };
+        int step = 0;
+        var t = new System.Windows.Forms.Timer { Interval = 4000 };
         t.Tick += (_, _) =>
         {
-            t.Stop();
+            t.Interval = 1500;
             try
             {
-                var (total, sel) = _active?.Counts() ?? (-2, 0);
-                Log.Write($"SMOKE webReady={_webReady} tabs={_tabs.Count} created={_active?.Created} path={_active?.Path} title={_active?.Title} items={total} " +
-                          $"host={_active?.Host.Bounds} client={ClientSize} window={Bounds} dpi={DeviceDpi} insets={_insTop},{_insLeft},{_insRight},{_insBottom} update={_updater.Status}");
+                Log.Write($"SMOKE step{step} {SmokeState()}");
+                switch (step++)
+                {
+                    case 0:
+                        Log.Write($"SMOKE webReady={_webReady} client={ClientSize} window={Bounds} dpi={DeviceDpi} insets={_insTop},{_insLeft},{_insRight},{_insBottom} update={_updater.Status} os={Environment.OSVersion.Version}");
+                        Go(@"C:\", false); return;
+                    case 1: _active?.Back(); return;
+                    case 2: _active?.Forward(); return;
+                    case 3: _active?.Up(); return;
+                    case 4: ToggleBookmark(); NewTab(""); return;
+                    case 5: CycleTab(1); return;
+                }
+                t.Stop();
+                var classes = new List<string>();
+                if (_active != null) EnumChildWindows(_active.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
+                Log.Write("SMOKE children=" + string.Join(",", classes.Distinct()));
                 Activate();
+                Application.DoEvents();
                 using var bmp = new Bitmap(Width, Height);
                 using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(Location, Point.Empty, Size);
                 bmp.Save(Path.Combine(_smokeDir!, "smoke.png"), ImageFormat.Png);
-                Log.Write("SMOKE screenshot saved");
+                // Lấy mẫu màu vài điểm để biết giao diện và khung file có vẽ ra không
+                var origin = PointToScreen(Point.Empty);
+                double k = DeviceDpi / 96.0;
+                string Px(string name, double x, double y)
+                {
+                    int px = origin.X - Left + (int)(x * k), py = origin.Y - Top + (int)(y * k);
+                    if (px < 0 || py < 0 || px >= bmp.Width || py >= bmp.Height) return name + "=out";
+                    var c = bmp.GetPixel(px, py);
+                    return $"{name}=#{c.R:X2}{c.G:X2}{c.B:X2}";
+                }
+                var cs = ClientSize;
+                double cw = cs.Width / k, ch = cs.Height / k;
+                Log.Write("SMOKE pixels " + string.Join(" ",
+                    Px("header", 200, 8), Px("nav", 5, 80), Px("marks", 5, 125), Px("side", 5, ch - 80), Px("footer", cw / 2, ch - 5),
+                    Px("viewTopLeft", 240, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60),
+                    Px("closeBtn", cw - 23, 29), Px("windowTop", cw / 2, 1)));
+                int distinct = 0; var seen = new HashSet<int>();
+                for (int y = (int)(150 * k); y < (int)((ch - 40) * k); y += 7)
+                    for (int x = (int)(240 * k); x < (int)((cw - 10) * k); x += 7)
+                        if (x < bmp.Width && y < bmp.Height && seen.Add(bmp.GetPixel(x, y).ToArgb())) distinct++;
+                Log.Write($"SMOKE viewDistinctColors={distinct}");
+                Log.Write("SMOKE done");
             }
             catch (Exception ex) { Log.Write("SMOKE error: " + ex); }
             Close();

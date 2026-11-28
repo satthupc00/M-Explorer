@@ -114,6 +114,8 @@ body.max .rz{display:none}
 .backdrop{position:fixed;inset:0;z-index:50;background:rgba(15,16,19,.72);display:grid;place-items:center;animation:fade .2s}
 .drag-strip{position:absolute;left:0;right:0;top:0;height:58px;app-region:drag;-webkit-app-region:drag}
 @keyframes fade{from{opacity:0}}
+.backdrop.closing{opacity:0;transition:opacity .15s ease}
+.backdrop.closing .modal{transform:translateY(6px) scale(.98);transition:transform .15s ease}
 .modal{position:relative;width:440px;max-width:92vw;max-height:84vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px 20px 20px;
   box-shadow:0 20px 50px rgba(0,0,0,.5);animation:popin .32s var(--ease-spring)}
 @keyframes popin{from{transform:translateY(10px) scale(.96);opacity:0}}

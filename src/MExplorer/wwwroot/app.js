@@ -171,9 +171,16 @@ function sortable(box, sel, opts) {
       else if (next && next.matches(sel) && want + el.offsetWidth > next.offsetLeft + next.offsetWidth / 2) flip(box, () => box.insertBefore(next, el));
       el.style.transform = `translateX(${want - el.offsetLeft}px) scale(1.04)`;
     };
+    const key = ev => { if (ev.key === 'Escape' && drag) { ev.stopPropagation(); up({ type: 'cancel' }); } };
     const up = ev => {
       removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      removeEventListener('keydown', key, true);
       if (!drag) { if (ev.type === 'pointerup' && opts.onTap) opts.onTap(el, ev); return; }
+      if (ev.type !== 'pointerup') {
+        // Huỷ kéo (Esc): trả phần tử về đúng chỗ cũ
+        const list = items().filter(x => x !== el);
+        flip(box, () => box.insertBefore(el, list[old] || (list.length ? list[list.length - 1].nextSibling : null)));
+      }
       el.style.transition = 'transform var(--t-med) var(--ease-out)';
       el.style.transform = '';
       setTimeout(() => {
@@ -186,6 +193,7 @@ function sortable(box, sel, opts) {
       }, 230);
     };
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+    addEventListener('keydown', key, true);
   });
 }
 
@@ -310,14 +318,20 @@ addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.prevent
 
 function openModal(html) {
   $('#modal').innerHTML = `<button class="ibtn mx" data-close title="Đóng (Esc)" aria-label="Đóng">${use('x')}</button>` + html;
-  $('#backdrop').hidden = false;
+  $('#backdrop').hidden = false; $('#backdrop').classList.remove('closing');
   if (!modalOpen) { modalOpen = true; send('overlay', { on: true }); }
 }
 function closeModal() {
   if (!modalOpen) return;
   modalOpen = false;
-  $('#backdrop').hidden = true;
-  send('overlay', { on: false });
+  const bd = $('#backdrop');
+  bd.classList.add('closing');
+  setTimeout(() => {
+    bd.classList.remove('closing');
+    if (modalOpen) return;
+    bd.hidden = true;
+    send('overlay', { on: false });
+  }, 160);
 }
 $('#backdrop').addEventListener('mousedown', e => { if (e.target === $('#backdrop')) closeModal(); });
 $('#modal').addEventListener('click', e => {
