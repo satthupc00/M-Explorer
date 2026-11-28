@@ -134,9 +134,10 @@ $s = LastState; Write-Host "click +: $s"; Check ((Tabs $s) -eq $before + 1) 'chu
 $t0 = (Get-Content $hookLog | Select-String 'STATE').Count
 Click 667 18
 $s = LastState; Write-Host "click x: $s"; Check ((Get-Content $hookLog | Select-String 'STATE').Count -gt $t0 -and (Tabs $s) -eq $before) 'chuột: bấm nút x đóng tab'
-$first = if ((LastState) -match 'tabs=\[([^|\]*?)\*?( \||\])') { $Matches[1] } else { '' }
+function FirstTab([string]$line) { if ($line -match 'tabs=\[(.*)\]') { (($Matches[1] -split ' \| ')[0]).TrimEnd('*') } else { '' } }
+$first = FirstTab (LastState)
 Drag 100 18 400 18
-$s = LastState; Write-Host "drag: $s"; Check (-not ($s -match "tabs=\[$([regex]::Escape($first))")) 'chuột: kéo tab đổi chỗ'
+$s = LastState; Write-Host "drag: first before=$first after=$(FirstTab $s) $s"; Check ((FirstTab $s) -ne $first -and $first -ne '') 'chuột: kéo tab đổi chỗ'
 Drag 120 18 300 320
 Start-Sleep -Seconds 2
 $frames = [W]::Frames(); Write-Host "after mouse tear frames=$($frames.Count) $(LastState)"
