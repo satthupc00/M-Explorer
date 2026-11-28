@@ -128,6 +128,21 @@ public static class ShellIntegration
         // "Mở" thư mục / ổ đĩa từ app khác, desktop, hộp thoại… (lệnh "open" của Windows)
         Set(DirOpenRoot, DirOpenRoot + @"\command", openFolders, $"\"{exe}\" \"%1\"");
         Set(DriveOpenRoot, DriveOpenRoot + @"\command", openFolders, $"\"{exe}\" \"%1\"");
+        // Windows để lệnh mặc định của thư mục / ổ đĩa là "none" → phải đặt "open" thì mở (double-click, app khác) mới đi qua lệnh trên
+        SetDefaultVerb(@"Software\Classes\Directory\shell", openFolders);
+        SetDefaultVerb(@"Software\Classes\Drive\shell", openFolders);
+    }
+
+    static void SetDefaultVerb(string key, bool on)
+    {
+        try
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(key);
+            bool ours = k.GetValue(Marker) != null;
+            if (on && (ours || k.GetValue("") == null)) { k.SetValue("", "open"); k.SetValue(Marker, 1); }
+            else if (!on && ours) { k.DeleteValue("", false); k.DeleteValue(Marker, false); }
+        }
+        catch (Exception ex) { Log.Write("SetDefaultVerb: " + ex.Message); }
     }
 
     static void Set(string root, string commandKey, bool on, string command)

@@ -167,7 +167,7 @@ public static class Shell
     public static readonly Guid SID_ExplorerPaneVisibility = new("e07010ec-bc17-44c0-97b0-46c7c95b9edc");
     public static readonly Guid EP_NavPane = new("cb316b22-25f7-42b8-8a09-540d23a43c2f");
 
-    public const uint SBSP_ABSOLUTE = 0x0000, SBSP_PARENT = 0x2000;
+    public const uint SBSP_SAMEBROWSER = 0x0001, SBSP_ABSOLUTE = 0x0000, SBSP_PARENT = 0x2000;
     public const int EBO_SHOWFRAMES = 0x1, EBO_NOBORDER = 0x40;
     public const uint EPS_DEFAULT_ON = 1, EPS_DEFAULT_OFF = 2, EPS_FORCE = 0x20000;
     public const uint SIGDN_NORMALDISPLAY = 0, SIGDN_DESKTOPABSOLUTEPARSING = 0x80028000;

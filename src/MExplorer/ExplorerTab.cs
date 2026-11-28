@@ -76,7 +76,9 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         try
         {
             _pendingTitle = title;
-            return _eb.BrowseToIDList(pidl, Shell.SBSP_ABSOLUTE) == 0;
+            int hr = _eb.BrowseToIDList(pidl, Shell.SBSP_SAMEBROWSER | Shell.SBSP_ABSOLUTE);
+            if (hr != 0 || App.SmokeDir != null) Log.Write($"Navigate {path} hr=0x{hr:X8}");
+            return hr == 0;
         }
         finally { Shell.Free(pidl); }
     }
@@ -93,7 +95,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
 
     public void Up()
     {
-        try { _eb?.BrowseToIDList(IntPtr.Zero, Shell.SBSP_PARENT); } catch { }
+        try { _eb?.BrowseToIDList(IntPtr.Zero, Shell.SBSP_SAMEBROWSER | Shell.SBSP_PARENT); } catch { }
     }
 
     public void Refresh()
@@ -224,7 +226,8 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     public int QueryService(ref Guid guidService, ref Guid riid, out IntPtr ppvObject)
     {
         ppvObject = IntPtr.Zero;
-        if (guidService == Shell.SID_ExplorerPaneVisibility && riid == typeof(IExplorerPaneVisibility).GUID)
+        if (App.SmokeDir != null) Log.Write($"QueryService {guidService} {riid}");
+        if (guidService == Shell.SID_ExplorerPaneVisibility)
         {
             ppvObject = Marshal.GetComInterfaceForObject(this, typeof(IExplorerPaneVisibility));
             return 0;
@@ -234,7 +237,8 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
 
     public int GetPaneState(ref Guid ep, out uint peps)
     {
-        peps = ep == Shell.EP_NavPane ? Shell.EPS_DEFAULT_ON : Shell.EPS_DEFAULT_OFF | Shell.EPS_FORCE;
+        peps = (ep == Shell.EP_NavPane ? Shell.EPS_DEFAULT_ON : Shell.EPS_DEFAULT_OFF) | Shell.EPS_FORCE;
+        if (App.SmokeDir != null) Log.Write($"GetPaneState {ep} -> 0x{peps:X}");
         return 0;
     }
 
@@ -261,7 +265,11 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     }
 
     // ---- IExplorerBrowserEvents ----
-    public int OnNavigationPending(IntPtr pidlFolder) => 0;
+    public int OnNavigationPending(IntPtr pidlFolder)
+    {
+        if (App.SmokeDir != null) Log.Write("NavPending " + Shell.Name(pidlFolder, Shell.SIGDN_DESKTOPABSOLUTEPARSING));
+        return 0;
+    }
     public int OnViewCreated(object psv) => 0;
 
     public int OnNavigationComplete(IntPtr pidlFolder)
@@ -288,6 +296,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
 
     public int OnNavigationFailed(IntPtr pidlFolder)
     {
+        Log.Write("NavFailed " + Shell.Name(pidlFolder, Shell.SIGDN_DESKTOPABSOLUTEPARSING));
         _historyNav = false; _pendingTitle = null;
         Changed?.Invoke(this);
         return 0;
