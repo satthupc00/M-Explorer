@@ -14,6 +14,8 @@ static class Program
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--smoke" && i + 1 < args.Length) smokeDir = args[++i];
+            else if (args[i] == "--variant" && i + 1 < args.Length) App.Variant = args[++i];
+            else if (args[i] == "--probe") App.Probe = true;
             else if (!args[i].StartsWith("--")) openPath = args[i];
         }
         if (smokeDir != null) { Log.Dir = smokeDir; App.SmokeDir = smokeDir; }

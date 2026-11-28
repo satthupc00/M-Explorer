@@ -835,6 +835,7 @@ public sealed class MainForm : Form, IMessageFilter
     void StartSmoke()
     {
         if (App.Windows.Count > 1 || App.Windows[0] != this) return;   // chỉ cửa sổ đầu tiên chạy kịch bản
+        if (App.Probe) { StartProbe(); return; }
         int step = 0;
         MainForm? second = null;
         var nf = Path.Combine(_smokeDir!, "nf");
@@ -880,6 +881,33 @@ public sealed class MainForm : Form, IMessageFilter
                 Log.Write(App.Windows.Count == 1 && _tabs.Count == 2 ? "SMOKE done" : "SMOKE FAILED merge");
             }
             catch (Exception ex) { Log.Write("SMOKE error: " + ex); }
+            Close();
+        };
+        t.Start();
+    }
+
+    /// Thử nhanh 1 cách gắn khung Explorer: có cây thư mục không, có chuyển thư mục được không.
+    void StartProbe()
+    {
+        int step = 0;
+        var t = new System.Windows.Forms.Timer { Interval = 4000 };
+        t.Tick += (_, _) =>
+        {
+            t.Interval = 1500;
+            try
+            {
+                Log.Write($"PROBE[{App.Variant}] step{step} path={_active?.Path} items={_active?.Counts().total} back={_active?.CanBack}");
+                switch (step++)
+                {
+                    case 0: LogChildren(); Go(@"C:\", false); return;
+                    case 1: Go(@"C:\Users", false); return;
+                    case 2: _active?.Back(); return;
+                }
+                t.Stop();
+                LogChildren();
+                Log.Write($"PROBE[{App.Variant}] RESULT path={_active?.Path} back={_active?.CanBack} fwd={_active?.CanForward}");
+            }
+            catch (Exception ex) { Log.Write("PROBE error: " + ex); }
             Close();
         };
         t.Start();

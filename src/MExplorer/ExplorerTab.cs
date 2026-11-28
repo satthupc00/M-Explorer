@@ -23,6 +23,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     bool _historyNav;
     string? _pendingTitle;
     bool _treeThemed;
+    readonly HashSet<Guid> _seenServices = new();
 
     public ExplorerTab(string path, string? title = null)
     {
@@ -47,13 +48,16 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         {
             _ = Host.Handle;
             var eb = (IExplorerBrowser)Activator.CreateInstance(Type.GetTypeFromCLSID(Shell.CLSID_ExplorerBrowser)!)!;
+            var v = App.Variant;   // f = bật khung (cây thư mục), s = gắn site, b = đặt option trước Initialize
             // Cho khung Explorer hỏi app: bật cây thư mục thật của Windows bên trái
-            ((IObjectWithSite)eb).SetSite(this);
+            if (v.Contains('s')) ((IObjectWithSite)eb).SetSite(this);
+            int opts = Shell.EBO_NOBORDER | (v.Contains('f') ? Shell.EBO_SHOWFRAMES : 0);
+            if (v.Contains('b')) eb.SetOptions(opts);
             var rc = new RECT { Right = Math.Max(Host.Width, 10), Bottom = Math.Max(Host.Height, 10) };
             var fs = new FOLDERSETTINGS { ViewMode = 4 /*FVM_DETAILS*/, fFlags = 0 };
             int hr = eb.Initialize(Host.Handle, ref rc, ref fs);
             if (hr != 0) throw new COMException("IExplorerBrowser.Initialize", hr);
-            eb.SetOptions(Shell.EBO_NOBORDER | Shell.EBO_SHOWFRAMES);
+            eb.SetOptions(opts);
             eb.SetPropertyBag("MExplorer");
             eb.Advise(this, out _cookie);
             _eb = eb;
@@ -226,7 +230,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     public int QueryService(ref Guid guidService, ref Guid riid, out IntPtr ppvObject)
     {
         ppvObject = IntPtr.Zero;
-        if (App.SmokeDir != null) Log.Write($"QueryService {guidService} {riid}");
+        if (App.SmokeDir != null && _seenServices.Add(guidService)) Log.Write($"QueryService {guidService} {riid}");
         if (guidService == Shell.SID_ExplorerPaneVisibility)
         {
             ppvObject = Marshal.GetComInterfaceForObject(this, typeof(IExplorerPaneVisibility));
