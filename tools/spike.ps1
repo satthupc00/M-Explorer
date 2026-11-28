@@ -13,9 +13,9 @@ public static class W {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr LoadLibrary(string p);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern IntPtr LoadLibraryW(string p);
   [DllImport("kernel32.dll")] public static extern IntPtr GetProcAddress(IntPtr m, string n);
-  [DllImport("user32.dll")] public static extern IntPtr SetWindowsHookEx(int id, IntPtr fn, IntPtr mod, uint tid);
+  [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SetWindowsHookEx(int id, IntPtr fn, IntPtr mod, uint tid);
   [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
@@ -60,9 +60,11 @@ if ($h -eq [IntPtr]::Zero) { Write-Host 'NO EXPLORER WINDOW'; exit 0 }
 Start-Sleep -Seconds 2
 Shot $h 'before'
 
-$mod = [W]::LoadLibrary($Dll); $fn = [W]::GetProcAddress($mod, 'MxGetMsgProc')
+Write-Host "dll path: $Dll exists=$(Test-Path $Dll)"
+$mod = [W]::LoadLibraryW($Dll); $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error(); Write-Host "LoadLibrary=$mod err=$err"
+$fn = [W]::GetProcAddress($mod, 'MxGetMsgProc')
 $pid0 = 0; $tid = [W]::GetWindowThreadProcessId($h, [ref]$pid0)
-$hook = [W]::SetWindowsHookEx(3, $fn, $mod, $tid)
+$hook = [W]::SetWindowsHookEx(3, $fn, $mod, $tid); Write-Host "hookErr=$([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
 Write-Host "dll=$mod fn=$fn tid=$tid hook=$hook"
 [W]::PostMessage($h, 0, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 Start-Sleep -Seconds 3

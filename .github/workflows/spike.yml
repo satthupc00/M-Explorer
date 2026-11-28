@@ -19,6 +19,7 @@ jobs:
           g++ -std=c++17 -O2 -shared -municode -static -static-libgcc -static-libstdc++ -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 `
             -o MExplorerHook.dll src/MExplorerHook/hook.cpp -lcomctl32 -ldwmapi -luser32 -lgdi32
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+          objdump -p MExplorerHook.dll | Select-String 'DLL Name|MxGetMsgProc'
       - name: Inject into a real Explorer window
         shell: pwsh
         run: ./tools/spike.ps1 -Dll (Resolve-Path MExplorerHook.dll).Path
