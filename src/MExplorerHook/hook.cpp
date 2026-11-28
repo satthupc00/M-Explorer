@@ -6,12 +6,13 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>
+#include <uxtheme.h>
 #include <stdio.h>
 #include <set>
 
 static HINSTANCE g_inst;
 static const wchar_t* BAR_CLASS = L"MExplorerBar";
-static const int BAR_H = 64;            // 34 tab + 30 bookmark (px ở 100%)
+static const int MARK_H = 30;           // hàng bookmark (px ở 100%); hàng tab nằm đúng chỗ thanh tiêu đề
 static const wchar_t* K_FRAME = L"MxFrameProc"; static const wchar_t* K_CHILD = L"MxChildProc";
 static thread_local bool t_init = false;
 static thread_local bool t_relayout = false;
@@ -51,6 +52,10 @@ static void Log(const wchar_t* fmt, ...)
 
 static int Scale(HWND h, int v) { UINT dpi = GetDpiForWindow(h); return MulDiv(v, dpi ? dpi : 96, 96); }
 
+// Chiều cao vùng tiêu đề Explorer tự vẽ (lấy từ vị trí hàng ribbon lúc chưa bị đẩy xuống)
+static int CapH(HWND frame) { int v = (int)(INT_PTR)GetPropW(frame, L"MxCapH"); return v > 0 ? v : Scale(frame, 31); }
+static int BarH(HWND frame) { return CapH(frame) + Scale(frame, MARK_H); }
+
 static bool IsClass(HWND h, const wchar_t* cls)
 {
     wchar_t b[64]; GetClassNameW(h, b, 64); return wcscmp(b, cls) == 0;
@@ -64,9 +69,14 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
     {
     case WM_PAINT:
     {
-        PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
+        PAINTSTRUCT ps; HDC real = BeginPaint(h, &ps);
         RECT rc; GetClientRect(h, &rc);
-        int tabH = Scale(h, 34);
+        HDC dc = nullptr;
+        // vùng tiêu đề là "kính" của Windows: phải vẽ qua bộ đệm có kênh alpha thì mới hiện
+        HPAINTBUFFER pb = BeginBufferedPaint(real, &rc, BPBF_TOPDOWNDIB, nullptr, &dc);
+        if (!pb) dc = real;
+        HWND frame = GetParent(h);
+        int tabH = CapH(frame);
         RECT top = rc; top.bottom = tabH;
         HBRUSH b1 = CreateSolidBrush(RGB(0xDE, 0xE1, 0xE6)); FillRect(dc, &top, b1); DeleteObject(b1);
         RECT bot = rc; bot.top = tabH;
@@ -77,43 +87,21 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         HFONT f = CreateFontW(-Scale(h, 12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
         HGDIOBJ old = SelectObject(dc, f);
         RECT t = tab; t.left += Scale(h, 14);
-        DrawTextW(dc, L"MExplorer — tab thử nghiệm", -1, &t, DT_SINGLELINE | DT_VCENTER);
+        DrawTextW(dc, L"MExplorer \u2014 tab th\u1EED nghi\u1EC7m", -1, &t, DT_SINGLELINE | DT_VCENTER);
         RECT bm = bot; bm.left += Scale(h, 12);
         DrawTextW(dc, L"Bookmark: Video   VFX   Software   Temp   Unity", -1, &bm, DT_SINGLELINE | DT_VCENTER);
-        // 3 nút cửa sổ (vẽ tạm)
-        int bw = Scale(h, 46);
-        const wchar_t* caps[3] = { L"–", L"□", L"✕" };
-        for (int i = 0; i < 3; i++)
-        {
-            RECT c = { rc.right - bw * (3 - i), 0, rc.right - bw * (2 - i), Scale(h, 30) };
-            DrawTextW(dc, caps[i], -1, &c, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
-        }
         SelectObject(dc, old); DeleteObject(f);
+        if (pb) { BufferedPaintSetAlpha(pb, nullptr, 255); EndBufferedPaint(pb, TRUE); }
         EndPaint(h, &ps);
         return 0;
     }
+    case WM_ERASEBKGND: return 1;
     case WM_NCHITTEST:
     {
         POINT p = { (short)LOWORD(l), (short)HIWORD(l) }; ScreenToClient(h, &p);
-        RECT rc; GetClientRect(h, &rc);
-        int bw = Scale(h, 46);
-        if (p.y < Scale(h, 30) && p.x >= rc.right - bw * 3) return HTCLIENT;   // nút cửa sổ
-        if (p.y < Scale(h, 34) && (p.x < Scale(h, 44) || p.x > Scale(h, 260))) return HTTRANSPARENT; // chỗ trống → kéo cửa sổ
+        HWND frame = GetParent(h);
+        if (p.y < CapH(frame) && (p.x < Scale(h, 44) || p.x > Scale(h, 260))) return HTTRANSPARENT; // chỗ trống + 3 nút gốc → để Explorer xử lý
         return HTCLIENT;
-    }
-    case WM_LBUTTONUP:
-    {
-        POINT p = { (short)LOWORD(l), (short)HIWORD(l) };
-        RECT rc; GetClientRect(h, &rc);
-        int bw = Scale(h, 46);
-        HWND top = GetParent(h);
-        if (p.y < Scale(h, 30) && p.x >= rc.right - bw * 3)
-        {
-            int i = (p.x - (rc.right - bw * 3)) / bw;
-            WPARAM cmd = i == 0 ? SC_MINIMIZE : i == 1 ? (IsZoomed(top) ? SC_RESTORE : SC_MAXIMIZE) : SC_CLOSE;
-            PostMessageW(top, WM_SYSCOMMAND, cmd, 0);
-        }
-        return 0;
     }
     }
     return DefWindowProcW(h, m, w, l);
@@ -127,9 +115,21 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l)
     {
         auto* p = (WINDOWPOS*)l;
         HWND parent = GetParent(h);
-        int barH = Scale(parent, BAR_H);
         RECT pc; GetClientRect(parent, &pc);
-        if (!(p->flags & SWP_NOMOVE)) p->y += barH;
+        if (!(p->flags & SWP_NOMOVE))
+        {
+            // hàng ribbon (File / Home…) nằm ngay dưới vùng tiêu đề → biết được chiều cao vùng tiêu đề
+            if (!(p->flags & SWP_NOSIZE) && p->cx > 0 && p->cy > 0 && p->cy < Scale(parent, 60) && IsClass(h, L"UIRibbonCommandBarDock") && p->y < Scale(parent, 60))
+            {
+                if ((int)(INT_PTR)GetPropW(parent, L"MxCapH") != p->y)
+                {
+                    SetPropW(parent, L"MxCapH", (HANDLE)(INT_PTR)p->y);
+                    HWND bar = (HWND)GetPropW(parent, L"MxBar");
+                    if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, pc.right, BarH(parent), SWP_NOACTIVATE);
+                }
+            }
+            p->y += Scale(parent, MARK_H);
+        }
         if (!(p->flags & SWP_NOSIZE))
         {
             int y = p->y;
@@ -171,37 +171,18 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     auto Def = [&](UINT mm, WPARAM ww, LPARAM ll) { return CallWindowProcW(old ? old : DefWindowProcW, h, mm, ww, ll); };
     switch (m)
     {
-    case WM_NCCALCSIZE:
-        if (w)
-        {
-            // bỏ thanh tiêu đề: giữ viền trái / phải / dưới, phần trên do thanh MExplorer đảm nhận
-            auto* p = (NCCALCSIZE_PARAMS*)l;
-            int top = p->rgrc[0].top;
-            LRESULT r = Def(m, w, l);
-            p->rgrc[0].top = top + (IsZoomed(h) ? GetSystemMetricsForDpi(SM_CYFRAME, GetDpiForWindow(h)) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(h)) : 0);
-            return r;
-        }
-        break;
-    case WM_NCHITTEST:
-    {
-        LRESULT r = Def(m, w, l);
-        POINT p = { (short)LOWORD(l), (short)HIWORD(l) }; ScreenToClient(h, &p);
-        if (!IsZoomed(h) && p.y >= 0 && p.y < Scale(h, 5)) return HTTOP;
-        if (p.y >= 0 && p.y < Scale(h, 34) && (r == HTCLIENT || r == HTNOWHERE)) return HTCAPTION;
-        return r;
-    }
     case WM_SIZE:
     {
         LRESULT r = Def(m, w, l);
         HWND bar = (HWND)GetPropW(h, L"MxBar");
-        if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, LOWORD(l), Scale(h, BAR_H), SWP_NOACTIVATE);
+        if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, LOWORD(l), BarH(h), SWP_NOACTIVATE);
         return r;
     }
     case WM_PARENTNOTIFY:
         if (LOWORD(w) == WM_CREATE) { HookChildren(h); }
         break;
     case WM_NCDESTROY:
-        RemovePropW(h, L"MxBar");
+        RemovePropW(h, L"MxBar"); RemovePropW(h, L"MxCapH");
         Unhook(h, K_FRAME);
         return CallWindowProcW(old ? old : DefWindowProcW, h, m, w, l);
     }
@@ -220,6 +201,7 @@ static void DumpChildren(HWND frame, const wchar_t* label)
 
 static void Attach(HWND frame)
 {
+    static bool bp = false; if (!bp) { BufferedPaintInit(); bp = true; }
     if (GetPropW(frame, L"MxBar")) return;
     Log(L"attach %p", frame);
     DumpChildren(frame, L"before");
@@ -230,11 +212,16 @@ static void Attach(HWND frame)
         RegisterClassW(&wc); reg = true;
     }
     RECT rc; GetClientRect(frame, &rc);
-    HWND bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, Scale(frame, BAR_H), frame, nullptr, g_inst, nullptr);
+    // lấy chiều cao vùng tiêu đề từ hàng ribbon đang hiện
+    for (HWND c = GetWindow(frame, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
+    {
+        RECT r; GetWindowRect(c, &r); MapWindowPoints(nullptr, frame, (POINT*)&r, 2);
+        if (IsClass(c, L"UIRibbonCommandBarDock") && IsWindowVisible(c) && r.bottom > r.top && r.right > r.left) { SetPropW(frame, L"MxCapH", (HANDLE)(INT_PTR)r.top); break; }
+    }
+    HWND bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
     SetPropW(frame, L"MxBar", bar);
     Hook(frame, K_FRAME, FrameProc);
     HookChildren(frame);
-    SetWindowPos(frame, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     Relayout(frame);
     SetWindowPos(bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     DumpChildren(frame, L"after");
