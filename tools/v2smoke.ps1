@@ -31,7 +31,7 @@ $hookLog = Join-Path $env:APPDATA 'MExplorer\hook.log'
 $script:fail = @()
 
 function Shot([IntPtr]$h, [string]$label) {
-  if (-not ([W]::Frames() -contains $h)) { Write-Host "(skip screenshot $label: window closed)"; return }
+  if (-not ([W]::Frames() -contains $h)) { Write-Host "(skip screenshot ${label} - window closed)"; return }
   [W]::ShowWindow($h, 9) | Out-Null
   [W]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x3) | Out-Null
   [W]::SetForegroundWindow($h) | Out-Null
