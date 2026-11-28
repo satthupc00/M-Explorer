@@ -19,6 +19,14 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
+  [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
+  public static string ClassAt(int x, int y) { var p = new PT { X = x, Y = y }; var h = WindowFromPoint(p); var sb = new StringBuilder(64); GetClassName(h, sb, 64); return sb.ToString(); }
+  public static bool MenuOpen() { bool f = false; EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == "#32768" && IsWindowVisible(h)) f = true; return true; }, IntPtr.Zero); return f; }
   public static List<IntPtr> Frames() {
     var list = new List<IntPtr>();
     EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == "CabinetWClass" && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
@@ -104,6 +112,40 @@ Check ($frames.Count -eq 1 -and (Tabs $s) -eq 3) 'gộp tab trở lại cửa s�
 Cmd $h 2; $s = LastState; Write-Host $s; Check ((Tabs $s) -eq 2) 'Ctrl+W: đóng tab'
 [W]::ShowWindow($h, 3) | Out-Null; Start-Sleep -Seconds 2
 Shot $h 'maximized'
+
+# 8. bấm chuột THẬT trên hàng tab (nút +, nút x, kéo đổi chỗ, tách tab, logo)
+[W]::ShowWindow($h, 9) | Out-Null
+[W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1100, 700, 0x4) | Out-Null
+[W]::SetForegroundWindow($h) | Out-Null
+Start-Sleep -Seconds 1
+$bar = [W]::FindWindowEx($h, [IntPtr]::Zero, 'MExplorerBar', $null)
+$br = New-Object W+RECT; [W]::GetWindowRect($bar, [ref]$br) | Out-Null
+Write-Host "bar=($($br.L),$($br.T) $($br.R - $br.L)x$($br.B - $br.T)) under logo: $([W]::ClassAt($br.L + 22, $br.T + 18)) under tab: $([W]::ClassAt($br.L + 150, $br.T + 18)) under bookmark row: $([W]::ClassAt($br.L + 150, $br.T + 45))"
+function Click([int]$x, [int]$y) { [W]::SetCursorPos($br.L + $x, $br.T + $y) | Out-Null; Start-Sleep -Milliseconds 150; [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 900 }
+function Drag([int]$x0, [int]$y0, [int]$x1, [int]$y1) {
+  [W]::SetCursorPos($br.L + $x0, $br.T + $y0) | Out-Null; Start-Sleep -Milliseconds 150
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
+  for ($k = 1; $k -le 20; $k++) { [W]::SetCursorPos($br.L + $x0 + ($x1 - $x0) * $k / 20, $br.T + $y0 + ($y1 - $y0) * $k / 20) | Out-Null; Start-Sleep -Milliseconds 25 }
+  Start-Sleep -Milliseconds 150; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 1500
+}
+$before = Tabs (LastState)
+Click 494 18
+$s = LastState; Write-Host "click +: $s"; Check ((Tabs $s) -eq $before + 1) 'chuột: bấm nút + mở tab mới'
+Click 667 18
+$s = LastState; Write-Host "click x: $s"; Check ((Tabs $s) -eq $before) 'chuột: bấm nút x đóng tab'
+$first = if ((LastState) -match 'tabs=\[([^|\]*?)\*?( \||\])') { $Matches[1] } else { '' }
+Drag 100 18 400 18
+$s = LastState; Write-Host "drag: $s"; Check (-not ($s -match "tabs=\[$([regex]::Escape($first))")) 'chuột: kéo tab đổi chỗ'
+Drag 120 18 300 320
+Start-Sleep -Seconds 2
+$frames = [W]::Frames(); Write-Host "after mouse tear frames=$($frames.Count) $(LastState)"
+Check ($frames.Count -eq 2) 'chuột: kéo tab ra ngoài thành cửa sổ riêng'
+[W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 500
+Click 22 18
+$menu = [W]::MenuOpen(); Write-Host "logo menu open=$menu"
+Check $menu 'chuột: bấm logo mở menu'
+[W]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
+Shot $h 'mouse'
 
 Write-Host '----- hook.log -----'
 if (Test-Path $hookLog) { Get-Content $hookLog | Select-Object -Last 60 }

@@ -957,6 +957,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
         int idx; Hit hit = HitTest(f, p, &idx);
         f->press = hit; f->pressIdx = idx; f->dragStart = p;
+        Log(L"mouse down (%d,%d) hit=%d idx=%d", p.x, p.y, (int)hit, idx);
         SetCapture(h);
         if (hit == H_TAB) ActivateTab(f, idx);
         if (hit == H_LOGO) { f->press = H_NONE; ReleaseCapture(); ShowLogoMenu(f); }
@@ -969,6 +970,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
         int idx; Hit hit = HitTest(f, p, &idx);
         Hit pr = f->press; int pi = f->pressIdx; f->press = H_NONE;
+        Log(L"mouse up (%d,%d) hit=%d idx=%d press=%d drag=%d torn=%d", p.x, p.y, (int)hit, idx, (int)pr, f->dragging, f->torn);
         if (f->dragging)
         {
             bool torn = f->torn, mark = f->dragMark; int di = f->dragIdx; HWND target = f->hintTarget;
@@ -983,6 +985,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 if (t2) SendTabTo(f, di, t2, -2);
                 else TearTab(f, di, s);
             }
+            DumpState(f, L"mouse");
             return 0;
         }
         if (GetCapture() == h) ReleaseCapture();
@@ -999,6 +1002,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
             case H_MORE: { POINT s = { f->moreRc.left, f->moreRc.bottom }; ClientToScreen(h, &s); ShowMoreMenu(f, s); break; }
             default: break;
             }
+            if (State(f->hwnd) == f) DumpState(f, L"mouse");
         }
         Repaint(f);
         return 0;
@@ -1030,6 +1034,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     }
     case WM_CAPTURECHANGED:
+        if (f && f->press != H_NONE && (HWND)l != h) Log(L"capture lost to %p", (HWND)l);
         if (f && f->dragging && (HWND)l != h) EndDrag(f);
         if (f) f->press = H_NONE;
         return 0;
@@ -1300,6 +1305,13 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_PARENTNOTIFY:
         if (LOWORD(w) == WM_CREATE && f) HookChildren(h, f->bar);
+        if (f && f->bar && (LOWORD(w) == WM_LBUTTONDOWN || LOWORD(w) == WM_MBUTTONDOWN || LOWORD(w) == WM_RBUTTONDOWN || LOWORD(w) == WM_XBUTTONDOWN))
+        {
+            // bấm chuột trên thanh MExplorer: không cho Explorer hiểu nhầm là bấm vào thanh tiêu đề cũ của nó
+            POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+            RECT br; GetWindowRect(f->bar, &br); MapWindowPoints(nullptr, h, (POINT*)&br, 2);
+            if (PtInRect(&br, p)) return 0;
+        }
         break;
     case WM_NCDESTROY:
     {
@@ -1360,7 +1372,7 @@ static void Attach(HWND frame)
         if (IsClass(c, L"UIRibbonCommandBarDock") && IsWindowVisible(c) && r.bottom > r.top && r.right > r.left) { SetPropW(frame, L"MxCapH", (HANDLE)(INT_PTR)r.top); break; }
     }
     RECT rc; GetClientRect(frame, &rc);
-    f->bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
+    f->bar = CreateWindowExW(WS_EX_NOPARENTNOTIFY, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
     Hook(frame, K_FRAME, FrameProc);
     SetWindowLongPtrW(frame, GWL_STYLE, GetWindowLongPtrW(frame, GWL_STYLE) | WS_CLIPCHILDREN);   // Explorer không vẽ đè lên thanh
     HookChildren(frame, f->bar);
