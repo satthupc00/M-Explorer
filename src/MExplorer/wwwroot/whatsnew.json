@@ -1,17 +1,22 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "date": "2026-11-28",
   "new": [
-    "Kéo tab ra ngoài thanh tab để tách thành cửa sổ riêng, thả lên thanh tab của cửa sổ khác để gộp lại",
-    "Tuỳ chọn bấm Win + E mở MExplorer (bật trong Cài đặt)",
-    "\"Mở trong cửa sổ mới\" của Windows giờ mở thành tab trong MExplorer",
-    "Hai giao diện Tối và Sáng (hoặc theo Windows), khung file đổi màu theo",
-    "Mở MExplorer lần nữa sẽ thêm tab vào cửa sổ đang chạy thay vì mở app thứ hai"
+    "Cây thư mục bên trái là cây thật của Windows, tự mở tới thư mục đang xem (theo cài đặt Expand to open folder)",
+    "Nút đổi kiểu xem ở góc dưới phải: Chi tiết, Icon lớn và menu đủ 8 kiểu như Explorer",
+    "Ctrl + N tạo thư mục mới",
+    "Tuỳ chọn mở thư mục từ app khác (desktop, trình duyệt, phần mềm…) bằng MExplorer"
   ],
   "improved": [
-    "Logo mới không còn nền trắng",
-    "Phím tắt gom vào một nút \"Phím tắt\" trong Cài đặt",
-    "Bấm Esc khi đang kéo tab để huỷ"
+    "Kéo tab kiểu Clover: ảnh thu nhỏ đi theo chuột, rê lên thanh tab cửa sổ khác thì tab chen vào ngay chỗ con trỏ",
+    "Tách tab ra cửa sổ mới hiện ra tức thì, không còn khựng",
+    "Tab hình thang, tab chưa chọn tối hơn cho dễ nhận biết",
+    "Chỉ hiện logo, ẩn chữ MExplorer trên thanh tiêu đề",
+    "Icon Cài đặt đổi thành bánh răng",
+    "Chữ trên thanh địa chỉ nét hơn",
+    "Đóng tab cuối cùng thì đóng luôn cửa sổ"
   ],
-  "fixed": []
+  "fixed": [
+    "Ctrl + N không còn mở cửa sổ Explorer gốc"
+  ]
 }

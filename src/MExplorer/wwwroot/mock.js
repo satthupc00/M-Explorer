@@ -10,7 +10,7 @@
     active: 1,
     bookmarks: ['Spine Projects', 'Cocos 2.1.3', 'Concept Art', 'Animation', '3D Models'].map(n => ({ name: n, path: 'D:\\' + n })),
     update: { status: 'latest', version: '', progress: 0 }, maximized: false, overlay: false,
-    theme: new URLSearchParams(location.search).get('theme') || 'dark', winE: false, newWinTab: true
+    theme: new URLSearchParams(location.search).get('theme') || 'dark', winE: false, newWinTab: true, openFolders: true
   };
   window.mockState = st;
   const cur = () => st.tabs.find(t => t.id === st.active);
@@ -34,7 +34,7 @@
       quick: ['Desktop', 'Downloads', 'Documents', 'Pictures', 'Videos', 'Music'].map(n => ({ name: n, path: 'C:\\Users\\Mondiro\\' + n })),
       drives: [{ name: 'This PC', path: PC, pc: true }, { name: 'Windows (C:)', path: 'C:\\' }, { name: 'Work (D:)', path: 'D:\\' }],
       update: st.update, maximized: st.maximized, status: '6 mục',
-      theme: st.theme === 'system' ? 'dark' : st.theme, themeSetting: st.theme, winE: st.winE, newWinTab: st.newWinTab
+      theme: st.theme === 'system' ? 'dark' : st.theme, themeSetting: st.theme, winE: st.winE, newWinTab: st.newWinTab, openFolders: st.openFolders
     })));
   }
   function go(t, p) { t.hist.splice(t.hi + 1); t.hist.push(p); t.hi = t.hist.length - 1; t.path = p; }
@@ -44,12 +44,12 @@
     const t = cur();
     switch (m.cmd) {
       case 'ready': break;
-      case 'layout': case 'folderOptions': case 'tabMenu': case 'markMenu': case 'focusView': return;
+      case 'layout': case 'folderOptions': case 'newFolder': case 'viewMenu': case 'dropIndex': case 'tabMenu': case 'markMenu': case 'focusView': return;
       case 'overlay': st.overlay = m.on; return;
       case 'newTab': { const n = mk(m.path || PC); st.tabs.push(n); st.active = n.id; break; }
       case 'closeTab': {
         const i = st.tabs.findIndex(x => x.id === m.id); if (i < 0) return;
-        if (st.tabs.length === 1) st.tabs.push(mk(PC));
+        if (st.tabs.length === 1) return;
         st.tabs.splice(i, 1);
         if (st.active === m.id) st.active = st.tabs[Math.min(i, st.tabs.length - 1)].id;
         break;
@@ -74,9 +74,10 @@
       case 'moveBookmark': { const b = st.bookmarks.splice(m.from, 1)[0]; st.bookmarks.splice(m.to, 0, b); break; }
       case 'renameBookmark': st.bookmarks[m.index].name = m.name; break;
       case 'win': if (m.action === 'max') st.maximized = !st.maximized; break;
+      case 'setView': window.recv({ type: 'status', text: '6 mục', view: m.view }); return;
       case 'setTheme': st.theme = m.value; break;
       case 'setOption': st[m.name] = m.value; break;
-      case 'detachTab': { const i = st.tabs.findIndex(x => x.id === m.id); if (st.tabs.length > 1) { st.tabs.splice(i, 1); if (st.active === m.id) st.active = st.tabs[0].id; } break; }
+      case 'tearTab': { const i = st.tabs.findIndex(x => x.id === m.id); if (st.tabs.length > 1) { st.tabs.splice(i, 1); if (st.active === m.id) st.active = st.tabs[0].id; } break; }
       case 'checkUpdate': window.recv({ type: 'toast', text: 'Bạn đang dùng bản mới nhất' }); break;
     }
     push();

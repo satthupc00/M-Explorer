@@ -16,7 +16,11 @@ function send(cmd, data) {
 function recv(d) {
   switch (d.type) {
     case 'state': S = d; render(); break;
-    case 'status': $('#status').textContent = d.text; break;
+    case 'status': $('#status').textContent = d.text; setView(d.view); break;
+    case 'theme': document.documentElement.dataset.theme = d.theme; break;
+    case 'dropPreview': ghost(d.x, d.title); break;
+    case 'dragHide': { const el = $(`#tabs .tab[data-id="${d.id}"]`); if (el) { el.classList.add('torn'); moveInk(); } break; }
+    case 'dragEnd': ghost(null); document.querySelectorAll('#tabs .torn').forEach(e => e.classList.remove('torn')); moveInk(); break;
     case 'toast': toast(d.text); break;
     case 'window': document.body.classList.toggle('max', !!d.maximized); break;
     case 'focusAddr': editAddr(); break;
@@ -40,7 +44,6 @@ function render() {
   if (!editing) renderCrumbs();
   $('#star').classList.toggle('on', !!S.bookmarked);
   renderMarks();
-  renderSide();
   renderUpdate();
   $('#status').textContent = S.status || '';
   if (modalOpen && $('#modal').dataset.kind === 'settings') openSettings();
@@ -70,8 +73,8 @@ function renderTabs() {
 function moveInk() {
   const on = $('#tabs .tab.on'), ink = $('#ink');
   if (!on) return;
-  ink.style.left = on.offsetLeft + 'px';
-  ink.style.width = on.offsetWidth + 'px';
+  ink.style.left = (on.offsetLeft + 12) + 'px';
+  ink.style.width = Math.max(0, on.offsetWidth - 24) + 'px';
 }
 
 function renderCrumbs() {
@@ -91,17 +94,35 @@ function renderMarks() {
     `<div class="mark" role="button" data-i="${i}" title="${esc(b.path)}&#10;Bấm: mở · Chuột giữa: mở tab mới · Chuột phải: thêm lựa chọn">${use('folder')}<span>${esc(b.name)}</span></div>`).join('');
 }
 
-function renderSide() {
-  const cur = (S.path || '').toLowerCase();
-  let best = '';
-  for (const it of [...S.quick, ...S.drives]) {
-    const p = it.path.toLowerCase();
-    if ((cur === p || cur.startsWith(p.endsWith('\\') ? p : p + '\\')) && p.length > best.length) best = p;
+function setView(v) {
+  document.querySelectorAll('#views .vbtn[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+}
+
+/* Tab đang được kéo từ cửa sổ khác: chen 1 tab "ma" vào đúng chỗ con trỏ */
+let ghostEl = null, ghostIndex = -1;
+function ghost(x, title) {
+  const box = $('#tabs'), add = $('#newtab');
+  if (x == null) {
+    if (ghostEl) { flip(box, () => ghostEl.remove()); ghostEl = null; }
+    ghostIndex = -1; box.classList.remove('ghosting');
+    return;
   }
-  const li = (it, icon, cls) =>
-    `<div class="li ${cls}${it.path.toLowerCase() === best ? ' on' : ''}" data-path="${esc(it.path)}" title="${esc(it.name)}">${use(icon)}<span>${esc(it.name)}</span></div>`;
-  $('#side').innerHTML = '<h4>Truy cập nhanh</h4>' + S.quick.map(q => li(q, 'folder', '')).join('') +
-    '<h4>Máy tính</h4>' + S.drives.map(d => li(d, d.pc ? 'pc' : 'drive', 'drive')).join('');
+  box.classList.add('ghosting');
+  if (!ghostEl) {
+    ghostEl = document.createElement('div');
+    ghostEl.className = 'tab ghost';
+    ghostEl.innerHTML = `${use('folder')}<span></span>`;
+  }
+  ghostEl.querySelector('span').textContent = title || '';
+  const list = [...box.querySelectorAll('.tab:not(.torn):not(.ghost)')];
+  const bx = box.getBoundingClientRect().left;
+  let i = list.findIndex(el => x < bx + el.offsetLeft + el.offsetWidth / 2);
+  if (i < 0) i = list.length;
+  if (i !== ghostIndex || !ghostEl.parentNode) {
+    ghostIndex = i;
+    flip(box, () => box.insertBefore(ghostEl, list[i] || add));
+    send('dropIndex', { index: i });
+  }
 }
 
 function renderUpdate() {
@@ -165,7 +186,7 @@ function sortable(box, sel, opts) {
         el.classList.add('dragging'); box.classList.add('sorting');
       }
       // Kéo tab ra khỏi thanh tab: tháo thành cửa sổ riêng (cửa sổ mới đi theo chuột)
-      if (opts.onTear && (ev.clientY > 86 || ev.clientY < -24 || ev.clientX < -40 || ev.clientX > innerWidth + 40)) {
+      if (opts.onTear && (ev.clientY > 92 || ev.clientY < -30 || ev.clientX < -30 || ev.clientX > innerWidth + 30)) {
         up({ type: 'cancel', instant: true });
         opts.onTear(el);
         return;
@@ -207,7 +228,7 @@ function sortable(box, sel, opts) {
 
 sortable($('#tabs'), '.tab', {
   onDown: el => { if (+el.dataset.id !== S.active) send('activateTab', { id: +el.dataset.id }); },
-  onTear: el => send('detachTab', { id: +el.dataset.id }),
+  onTear: el => send('tearTab', { id: +el.dataset.id }),
   onDrop: (el, index) => {
     const id = +el.dataset.id, t = S.tabs.find(x => x.id === id);
     S.tabs = S.tabs.filter(x => x !== t); S.tabs.splice(index, 0, t);
@@ -252,13 +273,6 @@ $('#marks').addEventListener('contextmenu', e => {
 });
 $('#marks').addEventListener('wheel', e => { $('#marks').scrollLeft += e.deltaY || e.deltaX; }, { passive: true });
 
-$('#side').addEventListener('click', e => { const li = e.target.closest('.li'); if (li) send('go', { path: li.dataset.path }); });
-$('#side').addEventListener('mousedown', e => { if (e.button === 1) e.preventDefault(); });
-$('#side').addEventListener('auxclick', e => {
-  const li = e.target.closest('.li');
-  if (li && e.button === 1) send('goNewTab', { path: li.dataset.path });
-});
-
 $('#back').onclick = () => send('nav', { action: 'back' });
 $('#fwd').onclick = () => send('nav', { action: 'forward' });
 $('#upBtn').onclick = () => send('nav', { action: 'up' });
@@ -267,6 +281,8 @@ $('#star').onclick = () => send('toggleBookmark');
 $('#folderOpt').onclick = () => send('folderOptions');
 $('#upd').onclick = () => send('checkUpdate');
 $('#btnSettings').onclick = openSettings;
+document.querySelectorAll('#views .vbtn[data-view]').forEach(b => b.onclick = () => { setView(b.dataset.view); send('setView', { view: b.dataset.view }); });
+$('#viewMore').onclick = () => send('viewMenu');
 document.querySelectorAll('.winbtns button').forEach(b => b.onclick = () => send('win', { action: b.dataset.win }));
 $('#rz').addEventListener('pointerdown', e => { if (e.button === 0) send('win', { action: 'resizeTop' }); });
 
@@ -312,6 +328,7 @@ addEventListener('keydown', e => {
   else if (c && k === 'w') send('closeTab', { id: S.active });
   else if (c && e.key === 'Tab') send('nextTab', { dir: e.shiftKey ? -1 : 1 });
   else if (c && k === 'd') send('toggleBookmark');
+  else if (c && k === 'n') send('newFolder');
   else if ((c && k === 'l') || (a && k === 'd') || e.key === 'F4') editAddr();
   else if ((c && (k === 'e' || k === 'f')) || e.key === 'F3') { $('#q').focus(); $('#q').select(); }
   else if (a && e.key === 'ArrowLeft') send('nav', { action: 'back' });
@@ -376,6 +393,7 @@ function openSettings() {
     <h3>Thay Explorer của Windows</h3>
     ${opt('winE', 'Bấm <kbd>Win</kbd> <kbd>E</kbd> mở MExplorer', 'Thay cho cửa sổ Explorer mặc định của Windows.')}
     ${opt('newWinTab', '“Mở trong cửa sổ mới” mở thành tab', 'Chuột phải vào thư mục > Open in new window sẽ mở tab mới trong MExplorer.')}
+    ${opt('openFolders', 'Mở thư mục từ app khác bằng MExplorer', 'Desktop, trình duyệt, phần mềm khác… mở thư mục hay ổ đĩa sẽ vào tab MExplorer.')}
     <h3>Khác</h3>
     <div class="rowb">
       <button class="btn" data-act="keys">${use('keyboard')}Phím tắt</button>
@@ -391,11 +409,13 @@ function openKeys() {
       <span><kbd>Ctrl</kbd> <kbd>W</kbd></span><span>Đóng tab (hoặc bấm chuột giữa vào tab)</span>
       <span><kbd>Ctrl</kbd> <kbd>Tab</kbd></span><span>Sang tab kế bên</span>
       <span><kbd>Ctrl</kbd> <kbd>D</kbd></span><span>Thêm / bỏ bookmark thư mục đang mở</span>
+      <span><kbd>Ctrl</kbd> <kbd>N</kbd></span><span>Tạo thư mục mới</span>
       <span><kbd>Ctrl</kbd> <kbd>L</kbd></span><span>Gõ đường dẫn</span>
       <span><kbd>Ctrl</kbd> <kbd>F</kbd></span><span>Tìm trong thư mục</span>
       <span><kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd></span><span>Lùi / tiến / lên thư mục cha</span>
-      <span>Kéo tab</span><span>Đổi chỗ; kéo ra ngoài thanh tab để tách thành cửa sổ riêng</span>
-      <span>Thả tab</span><span>Thả lên thanh tab của cửa sổ khác để gộp lại</span>
+      <span>Kéo tab</span><span>Đổi chỗ; kéo xuống khỏi thanh tab để tách thành cửa sổ riêng</span>
+      <span>Thả tab</span><span>Rê lên thanh tab của cửa sổ khác, tab chen vào chỗ con trỏ, thả ra để gộp</span>
+      <span><kbd>Esc</kbd></span><span>Huỷ khi đang kéo tab</span>
     </div>
     <div class="rowb" style="margin-top:16px;justify-content:flex-end"><button class="btn" data-act="settings">Quay lại Cài đặt</button></div>`);
 }

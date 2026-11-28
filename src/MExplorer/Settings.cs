@@ -21,6 +21,8 @@ public sealed class Settings
     public bool WinE { get; set; }
     /// "Mở trong cửa sổ mới" của Windows mở thành tab MExplorer
     public bool NewWindowAsTab { get; set; } = true;
+    /// Thư mục / ổ đĩa mở từ app khác (hoặc desktop) sẽ mở bằng MExplorer
+    public bool OpenFolders { get; set; } = true;
 
     public static string FilePath => System.IO.Path.Combine(Log.Dir, "settings.json");
 

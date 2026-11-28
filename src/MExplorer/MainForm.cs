@@ -24,25 +24,31 @@ public sealed class MainForm : Form, IMessageFilter
     string? _smokeDir => App.SmokeDir;
 
     ExplorerTab? _active;
-    bool _webReady, _overlay;
+    bool _webReady, _overlay, _initStarted;
+    readonly bool _spare;
+    public int DropIndex { get; private set; } = -1;
+    int _dropX = int.MinValue;
+    public int TabCount => _tabs.Count;
     // Lề của vùng hiển thị file, tính bằng px CSS (giao diện báo lại số chính xác khi sẵn sàng)
-    double _insTop = 144, _insLeft = 230, _insRight = 0, _insBottom = 35;
+    double _insTop = 144, _insLeft = 0, _insRight = 0, _insBottom = 35;
     string _status = "";
     object[] _quick = Array.Empty<object>(), _drives = Array.Empty<object>();
 
     /// bounds = null: cửa sổ đầu tiên, lấy lại vị trí lần trước. Có bounds: cửa sổ tách ra từ 1 tab.
-    public MainForm(Rectangle? bounds)
+    public MainForm(Rectangle? bounds, bool spare = false)
     {
+        _spare = spare;
         Text = "MExplorer";
         BackColor = Chrome;
         MinimumSize = new Size(760, 440);
         StartPosition = FormStartPosition.Manual;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        if (bounds == null) RestoreWindow(); else Bounds = bounds.Value;
+        if (spare) Bounds = new Rectangle(-32000, -32000, 1100, 700);
+        else if (bounds == null) RestoreWindow(); else Bounds = bounds.Value;
 
         Controls.Add(_web);
         Application.AddMessageFilter(this);
-        App.Windows.Add(this);
+        if (!spare) App.Windows.Add(this);
 
         _onUpdater = () => { if (IsHandleCreated && !IsDisposed) BeginInvoke(PushState); };
         _updater.Changed += _onUpdater;
@@ -59,12 +65,36 @@ public sealed class MainForm : Form, IMessageFilter
         if (_tabs.Count == 0) AddTab(Shell.ThisPC, null, false);
     }
 
+    /// Cửa sổ dự phòng: tạo sẵn giao diện từ trước (ẩn) để khi tách tab là hiện ra ngay, không bị khựng.
+    public void Prewarm()
+    {
+        _ = Handle;
+        _ = _web.Handle;
+        _ = InitWebAsync();
+    }
+
+    /// Đưa cửa sổ dự phòng vào dùng thật.
+    public void MakeReal(Rectangle bounds)
+    {
+        Bounds = bounds;
+        App.Windows.Add(this);
+    }
+
+    public void BringUp()
+    {
+        if (WindowState == FormWindowState.Minimized) Shell.ShowWindow(Handle, 9);
+        Shell.SetForegroundWindow(Handle);
+        Activate();
+    }
+
     /// App được gọi lần nữa (Win+E, "Mở trong cửa sổ mới", shortcut…): mở thành tab ở cửa sổ này.
     public void OpenExternal(string path)
     {
         if (WindowState == FormWindowState.Minimized) Shell.ShowWindow(Handle, 9 /*SW_RESTORE*/);
         Shell.SetForegroundWindow(Handle);
         Activate();
+        path = path.Trim().Trim('"');
+        if (path.Length == 2 && path[1] == ':') path += "\\";   // "C:\" bị cắt mất dấu \ khi truyền qua dòng lệnh
         if (string.IsNullOrWhiteSpace(path)) NewTab(""); else Go(path, true);
     }
 
@@ -73,6 +103,7 @@ public sealed class MainForm : Form, IMessageFilter
         BackColor = Chrome;
         _web.DefaultBackgroundColor = Chrome;
         foreach (var t in _tabs) t.ThemeChanged();
+        Post(new { type = "theme", theme = App.Dark ? "dark" : "light" });
         PushState();
     }
 
@@ -141,6 +172,12 @@ public sealed class MainForm : Form, IMessageFilter
         await InitWebAsync();
     }
 
+    protected override void SetVisibleCore(bool value)
+    {
+        // Cửa sổ dự phòng không được tự hiện ra
+        base.SetVisibleCore(value && !(_spare && !App.Windows.Contains(this)));
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
@@ -187,9 +224,11 @@ public sealed class MainForm : Form, IMessageFilter
 
     async Task InitWebAsync()
     {
+        if (_initStarted) return;
+        _initStarted = true;
         try
         {
-            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Log.Dir, "WebView2"));
+            var env = await App.WebEnvironment();
             await _web.EnsureCoreWebView2Async(env);
             var core = _web.CoreWebView2;
             var s = core.Settings;
@@ -247,8 +286,8 @@ public sealed class MainForm : Form, IMessageFilter
                 BuildSidebar();
                 if (_tabs.Count > 0) Activate(_active ?? _tabs[Math.Clamp(_startActive, 0, _tabs.Count - 1)]);
                 _statusTimer.Start();
-                _ = _updater.CheckAsync();
-                if (_smokeDir != null) StartSmoke();
+                if (!App.UpdateChecked && !_spare) { App.UpdateChecked = true; _ = _updater.CheckAsync(); }
+                if (_smokeDir != null && !_spare) StartSmoke();
                 break;
             case "layout":
                 _insTop = Num(m, "top"); _insLeft = Num(m, "left"); _insRight = Num(m, "right"); _insBottom = Num(m, "bottom");
@@ -303,7 +342,11 @@ public sealed class MainForm : Form, IMessageFilter
             case "checkUpdate": _ = CheckUpdateManual(); break;
             case "applyUpdate": _ = _updater.ApplyAsync(); break;
             case "focusView": _active?.FocusView(); break;
-            case "detachTab": if (tab != null) DetachTab(tab, true); break;
+            case "tearTab": if (tab != null) TabDrag.Start(this, tab); break;
+            case "dropIndex": DropIndex = Int(m, "index", -1); break;
+            case "newFolder": if (_active?.NewFolder() != true) Toast("Không tạo được thư mục ở đây"); break;
+            case "setView": _active?.SetView(Str(m, "view")); UpdateStatus(true); break;
+            case "viewMenu": ShowViewMenu(); break;
             case "setTheme":
                 {
                     var v = Str(m, "value");
@@ -317,9 +360,10 @@ public sealed class MainForm : Form, IMessageFilter
                     {
                         case "winE": _settings.WinE = val; break;
                         case "newWinTab": _settings.NewWindowAsTab = val; break;
+                        case "openFolders": _settings.OpenFolders = val; break;
                     }
                     _settings.Save();
-                    if (_smokeDir == null) ShellIntegration.Apply(_settings.WinE, _settings.NewWindowAsTab);
+                    if (_smokeDir == null) ShellIntegration.Apply(_settings.WinE, _settings.NewWindowAsTab, _settings.OpenFolders);
                     App.PushAll();
                     break;
                 }
@@ -380,8 +424,7 @@ public sealed class MainForm : Form, IMessageFilter
     {
         int i = _tabs.IndexOf(t);
         if (i < 0) return;
-        if (_tabs.Count == 1 && App.Windows.Count > 1) { Close(); return; }   // còn cửa sổ khác: đóng luôn cửa sổ này
-        if (_tabs.Count == 1) { AddTab(Shell.ThisPC, null, false); }
+        if (_tabs.Count == 1) { Close(); return; }   // đóng tab cuối = đóng cửa sổ
         _tabs.Remove(t);
         Controls.Remove(t.Host);
         if (_active == t) { _active = null; Activate(_tabs[Math.Min(i, _tabs.Count - 1)]); }
@@ -390,9 +433,9 @@ public sealed class MainForm : Form, IMessageFilter
         t.Dispose();
     }
 
-    // ---- tháo tab ra cửa sổ riêng / gộp tab vào cửa sổ khác ----
+    // ---- tháo tab ra cửa sổ riêng / gộp tab vào cửa sổ khác (xem TabDrag) ----
 
-    void ReleaseTab(ExplorerTab t)
+    public void ReleaseTab(ExplorerTab t)
     {
         int i = _tabs.IndexOf(t);
         if (i < 0) return;
@@ -408,69 +451,56 @@ public sealed class MainForm : Form, IMessageFilter
         else PushState();
     }
 
-    void Adopt(ExplorerTab t)
+    public void AdoptAt(ExplorerTab t, int index)
     {
         t.Changed += OnTabChanged;
-        _tabs.Add(t);
+        if (index < 0 || index > _tabs.Count) _tabs.Add(t); else _tabs.Insert(index, t);
         Controls.Add(t.Host);
+        t.ThemeChanged();
         if (_webReady) Activate(t); else _active = t;
     }
 
-    Rectangle HeaderScreenRect()
+    public void MoveTab(ExplorerTab t, int index)
     {
+        if (!_tabs.Remove(t)) return;
+        _tabs.Insert(Math.Clamp(index < 0 ? _tabs.Count : index, 0, _tabs.Count), t);
+        Activate(t);
+    }
+
+    /// Vùng thanh tab (toạ độ màn hình), nới thêm 1 chút cho dễ thả.
+    public bool StripContains(Point p)
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) return false;
         double k = DeviceDpi / 96.0;
-        return new Rectangle(PointToScreen(Point.Empty), new Size(ClientSize.Width, (int)(58 * k)));
+        var o = PointToScreen(Point.Empty);
+        return new Rectangle(o.X, o.Y - (int)(6 * k), ClientSize.Width, (int)(72 * k)).Contains(p);
     }
 
-    /// Tháo 1 tab thành cửa sổ mới. drag = true: người dùng đang giữ chuột kéo tab ra,
-    /// cửa sổ mới đi theo chuột, thả lên thanh tab của cửa sổ khác thì gộp vào đó.
-    public MainForm DetachTab(ExplorerTab t, bool drag)
+    public void ShowDropPreview(Point screen, string title)
     {
-        MainForm target = this;
-        if (_tabs.Count > 1)
-        {
-            double k = DeviceDpi / 96.0;
-            var size = WindowState == FormWindowState.Normal ? Size : RestoreBounds.Size;
-            var cur = Cursor.Position;
-            var b = drag
-                ? new Rectangle(cur.X - (int)(300 * k), cur.Y - (int)(30 * k), size.Width, size.Height)
-                : new Rectangle(Left + (int)(40 * k), Top + (int)(40 * k), size.Width, size.Height);
-            ReleaseTab(t);
-            target = new MainForm(b);
-            target.Adopt(t);
-            target.Show();
-        }
-        if (drag) BeginInvoke(target.DragMoveAndMerge);
-        return target;
+        var c = PointToClient(screen);
+        int x = (int)Math.Round(c.X / (DeviceDpi / 96.0));
+        if (x == _dropX) return;
+        _dropX = x;
+        Post(new { type = "dropPreview", x, title });
     }
 
-    void DragMoveAndMerge()
+    public void ClearDropPreview()
     {
-        if (IsDisposed || (Shell.GetAsyncKeyState(0x01) & 0x8000) == 0) return;   // đã nhả chuột
-        if (WindowState == FormWindowState.Maximized)
-        {
-            double k = DeviceDpi / 96.0;
-            var size = RestoreBounds.Size; var cur = Cursor.Position;
-            WindowState = FormWindowState.Normal;
-            Bounds = new Rectangle(cur.X - (int)(300 * k), cur.Y - (int)(30 * k), size.Width, size.Height);
-        }
-        var p = Cursor.Position;
-        Shell.ReleaseCapture();
-        // Vòng kéo cửa sổ của Windows: lệnh này chỉ trả về khi người dùng nhả chuột
-        Shell.SendMessage(Handle, 0x00A1 /*WM_NCLBUTTONDOWN*/, (IntPtr)2 /*HTCAPTION*/, (IntPtr)(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF)));
-        if (IsDisposed) return;
-        p = Cursor.Position;
-        var other = App.Windows.LastOrDefault(w => w != this && !w.IsDisposed && w.WindowState != FormWindowState.Minimized && w.HeaderScreenRect().Contains(p));
-        other?.AbsorbFrom(this);
+        if (_dropX == int.MinValue) return;
+        _dropX = int.MinValue; DropIndex = -1;
+        Post(new { type = "dropPreview", x = (int?)null });
     }
 
-    /// Gộp toàn bộ tab của cửa sổ src vào cửa sổ này rồi đóng src.
-    public void AbsorbFrom(MainForm src)
+    public void HideTabForDrag(ExplorerTab t) => Post(new { type = "dragHide", id = t.Id });
+    public void EndTabDrag() { if (!IsDisposed) { Post(new { type = "dragEnd" }); PushState(); } }
+
+    /// Ảnh chụp cửa sổ hiện tại (để làm ảnh thu nhỏ khi kéo tab).
+    public Bitmap Snapshot()
     {
-        foreach (var t in src._tabs.ToList()) { src.ReleaseTab(t); Adopt(t); }
-        src.Close();
-        Shell.SetForegroundWindow(Handle);
-        Activate();
+        var bmp = new Bitmap(Math.Max(1, Width), Math.Max(1, Height));
+        try { using var g = Graphics.FromImage(bmp); g.CopyFromScreen(Location, Point.Empty, Size); } catch { }
+        return bmp;
     }
 
     void CycleTab(int dir)
@@ -546,7 +576,12 @@ public sealed class MainForm : Form, IMessageFilter
         new DarkMenu()
             .Item("Tab mới\tCtrl+T", () => NewTab(""))
             .Item("Nhân đôi tab", () => AddTab(t.Path, t.Title, true, _tabs.IndexOf(t) + 1))
-            .Item("Chuyển sang cửa sổ mới", () => DetachTab(t, false), _tabs.Count > 1)
+            .Item("Chuyển sang cửa sổ mới", () =>
+            {
+                double k = DeviceDpi / 96.0;
+                var size = WindowState == FormWindowState.Normal ? Size : RestoreBounds.Size;
+                TabDrag.DropOutside(this, t, new Point(Left + (int)(40 * k), Top + (int)(40 * k)), size);
+            }, _tabs.Count > 1)
             .Sep()
             .Item("Đóng tab\tCtrl+W", () => CloseTab(t))
             .Item("Đóng các tab khác", () =>
@@ -640,19 +675,36 @@ public sealed class MainForm : Form, IMessageFilter
             theme = App.Dark ? "dark" : "light",
             themeSetting = _settings.Theme,
             winE = _settings.WinE,
+            openFolders = _settings.OpenFolders,
             newWinTab = _settings.NewWindowAsTab,
             status = _status
         });
     }
 
-    void UpdateStatus()
+    string _view = "";
+
+    void UpdateStatus(bool force = false)
     {
         if (_active == null || !_webReady) return;
         var (total, sel) = _active.Counts();
         var s = total < 0 ? "" : sel > 0 ? $"{total} mục · {sel} mục đang chọn" : $"{total} mục";
-        if (s == _status) return;
-        _status = s;
-        Post(new { type = "status", text = s });
+        var v = _active.GetView();
+        if (!force && s == _status && v == _view) return;
+        _status = s; _view = v;
+        Post(new { type = "status", text = s, view = v });
+    }
+
+    void ShowViewMenu()
+    {
+        if (_active == null) return;
+        var cur = _active.GetView();
+        var menu = new DarkMenu();
+        foreach (var m in ExplorerTab.ViewModes)
+        {
+            var key = m.key;
+            menu.Item((key == cur ? "✓  " : "     ") + m.label, () => { _active?.SetView(key); UpdateStatus(true); });
+        }
+        menu.Show(Cursor.Position);
     }
 
     // ------------------------------------------------------------------ hành động khác
@@ -725,6 +777,11 @@ public sealed class MainForm : Form, IMessageFilter
             case Keys.Control | Keys.Tab: CycleTab(1); return true;
             case Keys.Control | Keys.Shift | Keys.Tab: CycleTab(-1); return true;
             case Keys.Control | Keys.D: ToggleBookmark(); return true;
+            case Keys.Control | Keys.N:
+            case Keys.Control | Keys.Shift | Keys.N:
+                // Ctrl+N mặc định của Explorer là mở cửa sổ Explorer gốc → đổi thành tạo thư mục mới
+                if (_active?.NewFolder() != true) Toast("Không tạo được thư mục ở đây");
+                return true;
             case Keys.Control | Keys.L:
             case Keys.Alt | Keys.D:
             case Keys.F4:
@@ -771,7 +828,7 @@ public sealed class MainForm : Form, IMessageFilter
         double cw = ClientSize.Width / k, ch = ClientSize.Height / k;
         Log.Write($"SMOKE pixels[{label}] " + string.Join(" ",
             Px("header", 200, 8), Px("nav", 5, 80), Px("side", 5, ch - 80), Px("footer", cw / 2, ch - 5),
-            Px("viewTopLeft", 240, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60)));
+            Px("navPane", 40, ch - 60), Px("viewTopLeft", 320, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60)));
         return bmp;
     }
 
@@ -780,17 +837,20 @@ public sealed class MainForm : Form, IMessageFilter
         if (App.Windows.Count > 1 || App.Windows[0] != this) return;   // chỉ cửa sổ đầu tiên chạy kịch bản
         int step = 0;
         MainForm? second = null;
-        var t = new System.Windows.Forms.Timer { Interval = 4000 };
+        var nf = Path.Combine(_smokeDir!, "nf");
+        Directory.CreateDirectory(nf);
+        var t = new System.Windows.Forms.Timer { Interval = 5000 };
         t.Tick += (_, _) =>
         {
             t.Interval = 1500;
             try
             {
-                Log.Write($"SMOKE step{step} {SmokeState()}");
+                Log.Write($"SMOKE step{step} {SmokeState()} view={_active?.GetView()}");
                 switch (step++)
                 {
                     case 0:
-                        Log.Write($"SMOKE webReady={_webReady} client={ClientSize} window={Bounds} dpi={DeviceDpi} insets={_insTop},{_insLeft},{_insRight},{_insBottom} update={_updater.Status} os={Environment.OSVersion.Version}");
+                        Log.Write($"SMOKE webReady={_webReady} client={ClientSize} window={Bounds} dpi={DeviceDpi} insets={_insTop},{_insLeft},{_insRight},{_insBottom} update={_updater.Status} os={Environment.OSVersion.Version} spare={App.Spare != null}");
+                        LogChildren();
                         Go(@"C:\", false); return;
                     case 1: _active?.Back(); return;
                     case 2: _active?.Forward(); return;
@@ -800,19 +860,35 @@ public sealed class MainForm : Form, IMessageFilter
                     case 6: SmokeShot("dark").Dispose(); _settings.Theme = "light"; App.ApplyTheme(); return;
                     case 7:
                         using (var b = SmokeShot("light")) b.Save(Path.Combine(_smokeDir!, "smoke.png"), ImageFormat.Png);
-                        second = DetachTab(_active!, false); return;
+                        Log.Write($"SMOKE spareBeforeDetach={App.Spare != null}");
+                        second = TabDrag.DropOutside(this, _active!, new Point(Left + 60, Top + 60), Size); return;
                     case 8: Log.Write("SMOKE detached: " + second?.SmokeState()); return;
-                    case 9: if (second != null && second != this) AbsorbFrom(second); return;
+                    case 9: if (second != null && second != this) TabDrag.DropOn(second, second._active!, this, 0); return;
+                    case 10: Log.Write($"SMOKE merged tabs={_tabs.Count} windows={App.Windows.Count} firstTab={_tabs[0].Title}"); Go(nf, false); return;
+                    case 11: Log.Write("SMOKE newFolder=" + _active?.NewFolder()); return;
+                    case 12: Log.Write("SMOKE newFolderExists=" + Directory.GetDirectories(nf).Length + " " + string.Join("|", Directory.GetDirectories(nf).Select(Path.GetFileName))); SendKeys.SendWait("{ESC}"); return;
+                    case 13: _active?.SetView("large"); return;
+                    case 14: Log.Write("SMOKE viewAfterLarge=" + _active?.GetView()); _active?.SetView("details"); Go(@"C:\", false); return;
+                    case 15:
+                        Log.Write("SMOKE select=" + _active?.SelectChild(Environment.GetFolderPath(Environment.SpecialFolder.Windows)));
+                        BringUp(); _active?.FocusView(); SendKeys.SendWait("{ENTER}"); return;
+                    case 16: Log.Write($"SMOKE inViewOpen path={_active?.Path} tabs={_tabs.Count}"); return;
+                    case 17: _settings.Theme = "dark"; App.ApplyTheme(); return;
+                    case 18: SmokeShot("dark2").Dispose(); LogChildren(); return;
                 }
                 t.Stop();
-                var classes = new List<string>();
-                if (_active != null) Shell.EnumChildWindows(_active.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
-                Log.Write("SMOKE children=" + string.Join(",", classes.Distinct()));
                 Log.Write(App.Windows.Count == 1 && _tabs.Count == 2 ? "SMOKE done" : "SMOKE FAILED merge");
             }
             catch (Exception ex) { Log.Write("SMOKE error: " + ex); }
             Close();
         };
         t.Start();
+    }
+
+    void LogChildren()
+    {
+        var classes = new List<string>();
+        if (_active != null) Shell.EnumChildWindows(_active.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
+        Log.Write("SMOKE children=" + string.Join(",", classes.Distinct()));
     }
 }

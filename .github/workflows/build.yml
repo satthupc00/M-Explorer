@@ -41,10 +41,27 @@ jobs:
         run: |
           $dir = Join-Path $PWD 'smoke'
           New-Item -ItemType Directory -Force $dir | Out-Null
+          # Giả lập "mở thư mục bằng MExplorer": lệnh open của thư mục ghi ra file để kiểm tra
+          $marker = Join-Path $PWD 'open-marker.txt'
+          $key = 'HKCU:\Software\Classes\Directory\shell\open\command'
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name '(default)' -Value "cmd.exe /c echo %1 >> `"$marker`""
+          Set-ItemProperty -Path $key -Name 'DelegateExecute' -Value ''
+          "MARKER=$marker" | Out-File -FilePath $env:GITHUB_ENV -Append
           $p = Start-Process -FilePath publish\MExplorer.exe -ArgumentList '--smoke', "`"$dir`"", "`"$env:WINDIR`"" -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host 'SMOKE TIMEOUT' }
           if (Test-Path "$dir\log.txt") { Get-Content "$dir\log.txt" } else { Write-Host 'no log' }
           if (-not (Select-String -Path "$dir\log.txt" -Pattern 'SMOKE done' -Quiet)) { throw 'Smoke test failed' }
+
+      - name: Check folder-open redirect (info only)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if (Test-Path $env:MARKER) { Write-Host "IN-VIEW OPEN WENT OUTSIDE: $(Get-Content $env:MARKER)" } else { Write-Host 'IN-VIEW OPEN STAYED IN PLACE' }
+          Start-Process -FilePath $env:WINDIR
+          Start-Sleep -Seconds 4
+          if (Test-Path $env:MARKER) { Write-Host "THIRD-PARTY OPEN REDIRECT OK: $(Get-Content $env:MARKER)" } else { Write-Host 'THIRD-PARTY OPEN NOT REDIRECTED' }
+          Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell\open' -Recurse -Force
 
       - name: Check Windows "open in new window" redirect (info only)
         continue-on-error: true

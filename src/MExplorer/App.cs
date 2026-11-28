@@ -12,6 +12,34 @@ public static class App
     /// Các cửa sổ đang mở, cửa sổ dùng gần nhất nằm cuối.
     public static readonly List<MainForm> Windows = new();
     public static string? SmokeDir;
+    public static bool UpdateChecked;
+    /// Cửa sổ dự phòng đã tạo sẵn giao diện (ẩn), dùng khi tách tab để hiện ra ngay.
+    public static MainForm? Spare;
+    static Task<Microsoft.Web.WebView2.Core.CoreWebView2Environment>? _env;
+
+    /// Dùng chung 1 môi trường WebView2 cho mọi cửa sổ (tạo cửa sổ mới nhanh hơn).
+    public static Task<Microsoft.Web.WebView2.Core.CoreWebView2Environment> WebEnvironment() =>
+        _env ??= Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateAsync(null, Path.Combine(Log.Dir, "WebView2"),
+            new Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions("--enable-lcd-text"));
+
+    public static void PrepareSpare()
+    {
+        if (Spare != null || Windows.Count == 0) return;
+        try { Spare = new MainForm(null, spare: true); Spare.Prewarm(); }
+        catch (Exception ex) { Log.Write("Spare: " + ex.Message); Spare = null; }
+    }
+
+    /// Lấy 1 cửa sổ mới (ưu tiên cửa sổ dự phòng), rồi chuẩn bị sẵn cửa sổ dự phòng tiếp theo.
+    public static MainForm TakeWindow(Rectangle bounds)
+    {
+        MainForm w;
+        if (Spare != null && !Spare.IsDisposed) { w = Spare; Spare = null; w.MakeReal(bounds); }
+        else w = new MainForm(bounds);
+        var t = new System.Windows.Forms.Timer { Interval = 1500 };
+        t.Tick += (_, _) => { t.Stop(); t.Dispose(); PrepareSpare(); };
+        t.Start();
+        return w;
+    }
 
     public static bool Dark => Settings.Theme switch { "light" => false, "system" => SystemDark(), _ => true };
 
@@ -33,6 +61,7 @@ public static class App
     {
         Shell.SetAppMode(Dark);
         foreach (var w in Windows.ToList()) w.ApplyTheme();
+        Spare?.ApplyTheme();
     }
 }
 
@@ -87,13 +116,18 @@ public static class ShellIntegration
 {
     const string WinERoot = @"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
     const string NewWinRoot = @"Software\Classes\Folder\shell\opennewwindow";
+    const string DirOpenRoot = @"Software\Classes\Directory\shell\open";
+    const string DriveOpenRoot = @"Software\Classes\Drive\shell\open";
     const string Marker = "MExplorer";
 
-    public static void Apply(bool winE, bool newWindowAsTab)
+    public static void Apply(bool winE, bool newWindowAsTab, bool openFolders)
     {
         var exe = Environment.ProcessPath ?? Application.ExecutablePath;
         Set(WinERoot, WinERoot + @"\shell\opennewwindow\command", winE, $"\"{exe}\"");
         Set(NewWinRoot, NewWinRoot + @"\command", newWindowAsTab, $"\"{exe}\" \"%1\"");
+        // "Mở" thư mục / ổ đĩa từ app khác, desktop, hộp thoại… (lệnh "open" của Windows)
+        Set(DirOpenRoot, DirOpenRoot + @"\command", openFolders, $"\"{exe}\" \"%1\"");
+        Set(DriveOpenRoot, DriveOpenRoot + @"\command", openFolders, $"\"{exe}\" \"%1\"");
     }
 
     static void Set(string root, string commandKey, bool on, string command)

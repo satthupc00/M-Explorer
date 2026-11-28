@@ -4,7 +4,7 @@ namespace MExplorer;
 
 /// Một tab = một khung Explorer thật của Windows (IExplorerBrowser) nằm trong 1 Panel.
 [ComVisible(true)]
-public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
+public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, IExplorerPaneVisibility, IDisposable
 {
     static int _nextId = 1;
     public int Id { get; } = _nextId++;
@@ -22,6 +22,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
     int _index = -1;
     bool _historyNav;
     string? _pendingTitle;
+    bool _treeThemed;
 
     public ExplorerTab(string path, string? title = null)
     {
@@ -46,11 +47,13 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
         {
             _ = Host.Handle;
             var eb = (IExplorerBrowser)Activator.CreateInstance(Type.GetTypeFromCLSID(Shell.CLSID_ExplorerBrowser)!)!;
+            // Cho khung Explorer hỏi app: bật cây thư mục thật của Windows bên trái
+            ((IObjectWithSite)eb).SetSite(this);
             var rc = new RECT { Right = Math.Max(Host.Width, 10), Bottom = Math.Max(Host.Height, 10) };
             var fs = new FOLDERSETTINGS { ViewMode = 4 /*FVM_DETAILS*/, fFlags = 0 };
             int hr = eb.Initialize(Host.Handle, ref rc, ref fs);
             if (hr != 0) throw new COMException("IExplorerBrowser.Initialize", hr);
-            eb.SetOptions(Shell.EBO_NOBORDER);
+            eb.SetOptions(Shell.EBO_NOBORDER | Shell.EBO_SHOWFRAMES);
             eb.SetPropertyBag("MExplorer");
             eb.Advise(this, out _cookie);
             _eb = eb;
@@ -114,14 +117,125 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
     /// Đổi theme sáng/tối: báo cho khung file của Windows vẽ lại.
     public void ThemeChanged()
     {
-        Host.BackColor = App.Dark ? Color.FromArgb(0x2B, 0x2D, 0x31) : Color.White;
+        Host.BackColor = App.Dark ? Color.FromArgb(0x19, 0x19, 0x19) : Color.White;
         if (_eb == null || !Host.IsHandleCreated) return;
         try
         {
+            ThemeTree();
             Shell.EnumChildWindows(Host.Handle, (h, _) => { Shell.SendMessage(h, 0x031A /*WM_THEMECHANGED*/, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero);
             Refresh();
         }
         catch { }
+    }
+
+    /// Cây thư mục bên trái: tô màu theo theme của app (Explorer gốc cũng làm y như vậy).
+    public void ThemeTree()
+    {
+        if (!Host.IsHandleCreated) return;
+        bool dark = App.Dark;
+        Shell.EnumChildWindows(Host.Handle, (h, _) =>
+        {
+            var cls = Shell.ClassName(h);
+            if (cls == "SysTreeView32")
+            {
+                Shell.SetWindowTheme(h, dark ? "DarkMode_Explorer" : "Explorer", null);
+                Shell.SendMessage(h, 0x1100 + 29 /*TVM_SETBKCOLOR*/, IntPtr.Zero, dark ? (IntPtr)0x191919 : (IntPtr)(-1));
+                Shell.SendMessage(h, 0x1100 + 30 /*TVM_SETTEXTCOLOR*/, IntPtr.Zero, dark ? (IntPtr)0xFFFFFF : (IntPtr)(-1));
+            }
+            else if (cls == "ScrollBar" || cls == "NamespaceTreeControl")
+                Shell.SetWindowTheme(h, dark ? "DarkMode_Explorer" : "Explorer", null);
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    IShellView? View()
+    {
+        try { return _eb != null && _eb.GetCurrentView(ref Shell.IID_IShellView, out var v) == 0 ? v as IShellView : null; }
+        catch { return null; }
+    }
+
+    /// Tạo thư mục mới trong thư mục đang mở (giống Ctrl+Shift+N của Explorer: tạo xong vào luôn chế độ đổi tên).
+    public bool NewFolder()
+    {
+        var sv = View();
+        if (sv == null) return false;
+        var iid = Shell.IID_IContextMenu;
+        if (sv.GetItemObject(0 /*SVGIO_BACKGROUND*/, ref iid, out var p) != 0 || p == IntPtr.Zero) return false;
+        var cm = (IContextMenu)Marshal.GetObjectForIUnknown(p);
+        Marshal.Release(p);
+        var menu = Shell.CreatePopupMenu();
+        var verb = Marshal.StringToHGlobalAnsi("NewFolder");
+        try
+        {
+            cm.QueryContextMenu(menu, 0, 1, 0x7FFF, 0);
+            sv.GetWindow(out var hwnd);
+            var ci = new CMINVOKECOMMANDINFO { cbSize = Marshal.SizeOf<CMINVOKECOMMANDINFO>(), hwnd = hwnd, lpVerb = verb, nShow = 1 };
+            int hr = cm.InvokeCommand(ref ci);
+            if (hr != 0) Log.Write($"NewFolder hr=0x{hr:X8}");
+            return hr == 0;
+        }
+        catch (Exception ex) { Log.Write("NewFolder: " + ex.Message); return false; }
+        finally { Marshal.FreeHGlobal(verb); Shell.DestroyMenu(menu); Marshal.ReleaseComObject(cm); }
+    }
+
+    // Kiểu xem giống Explorer: tên → (FOLDERVIEWMODE, cỡ icon)
+    public static readonly (string key, string label, uint mode, int size)[] ViewModes =
+    {
+        ("xl", "Icon rất lớn", 1, 256), ("large", "Icon lớn", 1, 96), ("medium", "Icon vừa", 1, 48), ("small", "Icon nhỏ", 2, 16),
+        ("list", "Danh sách", 3, 16), ("details", "Chi tiết", 4, 16), ("tiles", "Ô xếp", 6, 48), ("content", "Nội dung", 8, 32),
+    };
+
+    IFolderView2? View2()
+    {
+        try { return _eb != null && _eb.GetCurrentView(ref Shell.IID_IFolderView2, out var v) == 0 ? v as IFolderView2 : null; }
+        catch { return null; }
+    }
+
+    public void SetView(string key)
+    {
+        var m = ViewModes.FirstOrDefault(x => x.key == key);
+        if (m.key == null) return;
+        try { View2()?.SetViewModeAndIconSize(m.mode, m.size); } catch (Exception ex) { Log.Write("SetView: " + ex.Message); }
+    }
+
+    public string GetView()
+    {
+        try
+        {
+            var fv = View2();
+            if (fv == null || fv.GetViewModeAndIconSize(out var mode, out var size) != 0) return "";
+            if (mode != 1) return ViewModes.FirstOrDefault(x => x.mode == mode).key ?? "";
+            return size >= 192 ? "xl" : size >= 72 ? "large" : size >= 40 ? "medium" : "small";
+        }
+        catch { return ""; }
+    }
+
+    /// Chọn 1 mục trong thư mục đang mở (dùng cho tự kiểm tra).
+    public bool SelectChild(string fullPath)
+    {
+        var sv = View();
+        var pidl = Shell.Parse(fullPath);
+        if (sv == null || pidl == IntPtr.Zero) { Shell.Free(pidl); return false; }
+        try { return sv.SelectItem(Shell.ILFindLastID(pidl), 1 | 4 | 8 | 0x10) == 0; }
+        finally { Shell.Free(pidl); }
+    }
+
+    // ---- IComServiceProvider / IExplorerPaneVisibility: chỉ bật cây thư mục, tắt các thanh khác ----
+    public int QueryService(ref Guid guidService, ref Guid riid, out IntPtr ppvObject)
+    {
+        ppvObject = IntPtr.Zero;
+        if (guidService == Shell.SID_ExplorerPaneVisibility && riid == typeof(IExplorerPaneVisibility).GUID)
+        {
+            ppvObject = Marshal.GetComInterfaceForObject(this, typeof(IExplorerPaneVisibility));
+            return 0;
+        }
+        return unchecked((int)0x80004002); // E_NOINTERFACE
+    }
+
+    public int GetPaneState(ref Guid ep, out uint peps)
+    {
+        peps = ep == Shell.EP_NavPane ? Shell.EPS_DEFAULT_ON : Shell.EPS_DEFAULT_OFF | Shell.EPS_FORCE;
+        return 0;
     }
 
     /// Số mục trong thư mục và số mục đang chọn (-1 nếu chưa có).
@@ -157,6 +271,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
             var p = Shell.Name(pidlFolder, Shell.SIGDN_DESKTOPABSOLUTEPARSING);
             var t = Shell.Name(pidlFolder, Shell.SIGDN_NORMALDISPLAY);
             if (!string.IsNullOrEmpty(p)) Path = p;
+            if (!_treeThemed) { _treeThemed = true; ThemeTree(); }
             Title = _pendingTitle ?? (string.IsNullOrEmpty(t) ? FallbackTitle(Path) : t);
             _pendingTitle = null;
             if (_historyNav) _historyNav = false;
@@ -186,6 +301,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
             {
                 if (_cookie != 0) _eb.Unadvise(_cookie);
                 _eb.Destroy();
+                try { ((IObjectWithSite)_eb).SetSite(null); } catch { }
                 Marshal.FinalReleaseComObject(_eb);
                 _eb = null;
             }
