@@ -4,7 +4,7 @@ namespace MExplorer;
 
 /// Một tab = một khung Explorer thật của Windows (IExplorerBrowser) nằm trong 1 Panel.
 [ComVisible(true)]
-public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, IExplorerPaneVisibility, ICommDlgBrowser, IDisposable
+public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, IExplorerPaneVisibility, ICommDlgBrowser3, IDisposable
 {
     static int _nextId = 1;
     public int Id { get; } = _nextId++;
@@ -127,9 +127,11 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         if (_eb == null || !Host.IsHandleCreated) return;
         try
         {
-            Shell.EnumChildWindows(Host.Handle, (h, _) => { Shell.SendMessage(h, 0x031A /*WM_THEMECHANGED*/, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero);
-            // mở lại đúng thư mục để khung file vẽ lại theo theme mới (lịch sử lùi/tiến giữ nguyên)
-            Navigate(Path, Title);
+            // khung file nhớ theme lúc tạo → tạo lại khung, mở lại đúng thư mục (lịch sử lùi/tiến giữ nguyên)
+            var title = Title;
+            DestroyBrowser();
+            _pendingTitle = title;
+            EnsureCreated();
         }
         catch { }
     }
@@ -231,9 +233,10 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     {
         ppvObject = IntPtr.Zero;
         if (App.SmokeDir != null && _seenServices.Add(guidService)) Log.Write($"QueryService {guidService} {riid}");
-        if (guidService == typeof(ICommDlgBrowser).GUID && riid == typeof(ICommDlgBrowser).GUID)
+        if (guidService == Shell.IID_ICommDlgBrowser &&
+            (riid == Shell.IID_ICommDlgBrowser || riid == typeof(ICommDlgBrowser3).GUID))
         {
-            ppvObject = Marshal.GetComInterfaceForObject(this, typeof(ICommDlgBrowser));
+            ppvObject = Marshal.GetComInterfaceForObject(this, typeof(ICommDlgBrowser3));
             return 0;
         }
         if (guidService == Shell.SID_ExplorerPaneVisibility)
@@ -247,6 +250,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     // ---- ICommDlgBrowser: double-click / Enter vào thư mục thì đi vào ngay trong tab này ----
     public int OnDefaultCommand(IntPtr ppshv)
     {
+        if (App.SmokeDir != null) Log.Write("OnDefaultCommand");
         try
         {
             var fv = View2();
@@ -270,6 +274,12 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
 
     public int OnStateChange(IntPtr ppshv, uint uChange) => 0;
     public int IncludeObject(IntPtr ppshv, IntPtr pidl) => 0;
+    public int Notify(IntPtr ppshv, uint type) => 0;
+    public int GetDefaultMenuText(IntPtr ppshv, IntPtr text, int cch) => 1;        // S_FALSE: dùng chữ mặc định của Windows
+    public int GetViewFlags(out uint flags) { flags = 0x10; return 0; }           // không cần hỏi IncludeObject (hiện đủ như Explorer)
+    public int OnColumnClicked(IntPtr ppshv, int col) => unchecked((int)0x80004001);
+    public int GetCurrentFilter(IntPtr spec, int cch) => unchecked((int)0x80004001);
+    public int OnPreViewCreated(IntPtr ppshv) => 0;
 
     public int GetPaneState(ref Guid ep, out uint peps)
     {
@@ -338,20 +348,27 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         return 0;
     }
 
-    public void Dispose()
+    void DestroyBrowser()
     {
         try
         {
             if (_eb != null)
             {
                 if (_cookie != 0) _eb.Unadvise(_cookie);
+                _cookie = 0;
                 _eb.Destroy();
                 try { ((IObjectWithSite)_eb).SetSite(null); } catch { }
                 Marshal.FinalReleaseComObject(_eb);
-                _eb = null;
             }
         }
         catch { }
+        _eb = null;
+        _treeThemed = false;
+    }
+
+    public void Dispose()
+    {
+        DestroyBrowser();
         Host.Dispose();
     }
 }

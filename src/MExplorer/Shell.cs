@@ -99,12 +99,19 @@ public interface IComServiceProvider
 }
 
 /// Khung file hỏi app trước khi "mở" 1 mục (double-click / Enter): app tự vào thư mục ngay trong tab.
-[ComImport, Guid("000214F1-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface ICommDlgBrowser
+/// Bản 3 (khung file Windows mới hỏi bản này); 3 hàm đầu trùng ICommDlgBrowser nên dùng chung cho cả hai.
+[ComImport, Guid("c8ad25a1-3294-41ee-8165-71174bd01c57"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICommDlgBrowser3
 {
     [PreserveSig] int OnDefaultCommand(IntPtr ppshv);
     [PreserveSig] int OnStateChange(IntPtr ppshv, uint uChange);
     [PreserveSig] int IncludeObject(IntPtr ppshv, IntPtr pidl);
+    [PreserveSig] int Notify(IntPtr ppshv, uint dwNotifyType);
+    [PreserveSig] int GetDefaultMenuText(IntPtr ppshv, IntPtr pszText, int cchMax);
+    [PreserveSig] int GetViewFlags(out uint pdwFlags);
+    [PreserveSig] int OnColumnClicked(IntPtr ppshv, int iColumn);
+    [PreserveSig] int GetCurrentFilter(IntPtr pszFileSpec, int cchFileSpec);
+    [PreserveSig] int OnPreViewCreated(IntPtr ppshv);
 }
 
 [ComImport, Guid("e07010ec-bc17-44c0-97b0-46c7c95b9edc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -174,6 +181,8 @@ public static class Shell
     public static Guid IID_IFolderView2 = new("1af3a467-214f-4298-908e-06b03e0b39f9");
     public static Guid IID_IContextMenu = new("000214e4-0000-0000-c000-000000000046");
     public static readonly Guid SID_ExplorerPaneVisibility = new("e07010ec-bc17-44c0-97b0-46c7c95b9edc");
+    public static readonly Guid IID_ICommDlgBrowser = new("000214F1-0000-0000-C000-000000000046");
+    public static readonly Guid IID_ICommDlgBrowser2 = new("10339516-2894-11d2-9039-00c04f8eeb3e");
     public static readonly Guid EP_NavPane = new("cb316b22-25f7-42b8-8a09-540d23a43c2f");
 
     public const uint SBSP_SAMEBROWSER = 0x0001, SBSP_ABSOLUTE = 0x0000, SBSP_PARENT = 0x2000;
