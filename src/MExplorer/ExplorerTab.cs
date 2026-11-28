@@ -10,7 +10,7 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
     public int Id { get; } = _nextId++;
     public string Path { get; private set; }
     public string Title { get; private set; }
-    public Panel Host { get; } = new() { Visible = false, BackColor = Color.FromArgb(0x2B, 0x2D, 0x31) };
+    public Panel Host { get; } = new() { Visible = false, BackColor = App.Dark ? Color.FromArgb(0x2B, 0x2D, 0x31) : Color.White };
     public bool Created => _eb != null;
     public bool CanBack => _index > 0;
     public bool CanForward => _index < _history.Count - 1;
@@ -107,6 +107,19 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IDisposable
         try
         {
             if (_eb != null && _eb.GetCurrentView(ref Shell.IID_IShellView, out var v) == 0 && v is IShellView sv) sv.UIActivate(2);
+        }
+        catch { }
+    }
+
+    /// Đổi theme sáng/tối: báo cho khung file của Windows vẽ lại.
+    public void ThemeChanged()
+    {
+        Host.BackColor = App.Dark ? Color.FromArgb(0x2B, 0x2D, 0x31) : Color.White;
+        if (_eb == null || !Host.IsHandleCreated) return;
+        try
+        {
+            Shell.EnumChildWindows(Host.Handle, (h, _) => { Shell.SendMessage(h, 0x031A /*WM_THEMECHANGED*/, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero);
+            Refresh();
         }
         catch { }
     }

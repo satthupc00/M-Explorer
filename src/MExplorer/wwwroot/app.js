@@ -33,6 +33,7 @@ function render() {
   if (!S) return;
   if (dragging) { pendingRender = true; return; }
   document.body.classList.toggle('max', !!S.maximized);
+  if (S.theme) document.documentElement.dataset.theme = S.theme;
   renderTabs();
   $('#back').disabled = !S.canBack;
   $('#fwd').disabled = !S.canForward;
@@ -42,6 +43,7 @@ function render() {
   renderSide();
   renderUpdate();
   $('#status').textContent = S.status || '';
+  if (modalOpen && $('#modal').dataset.kind === 'settings') openSettings();
   reportLayout();
 }
 
@@ -162,6 +164,12 @@ function sortable(box, sel, opts) {
         drag = dragging = true;
         el.classList.add('dragging'); box.classList.add('sorting');
       }
+      // Kéo tab ra khỏi thanh tab: tháo thành cửa sổ riêng (cửa sổ mới đi theo chuột)
+      if (opts.onTear && (ev.clientY > 86 || ev.clientY < -24 || ev.clientX < -40 || ev.clientX > innerWidth + 40)) {
+        up({ type: 'cancel', instant: true });
+        opts.onTear(el);
+        return;
+      }
       const list = items();
       const lo = list[0].offsetLeft, last = list[list.length - 1];
       const hi = last.offsetLeft + last.offsetWidth - el.offsetWidth;
@@ -181,7 +189,7 @@ function sortable(box, sel, opts) {
         const list = items().filter(x => x !== el);
         flip(box, () => box.insertBefore(el, list[old] || (list.length ? list[list.length - 1].nextSibling : null)));
       }
-      el.style.transition = 'transform var(--t-med) var(--ease-out)';
+      el.style.transition = ev.instant ? 'none' : 'transform var(--t-med) var(--ease-out)';
       el.style.transform = '';
       setTimeout(() => {
         el.style.transition = '';
@@ -190,7 +198,7 @@ function sortable(box, sel, opts) {
         const now = items().indexOf(el);
         if (now !== old) opts.onDrop(el, now, old);
         if (pendingRender || now === old) { pendingRender = false; render(); }
-      }, 230);
+      }, ev.instant ? 0 : 230);
     };
     addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
     addEventListener('keydown', key, true);
@@ -199,6 +207,7 @@ function sortable(box, sel, opts) {
 
 sortable($('#tabs'), '.tab', {
   onDown: el => { if (+el.dataset.id !== S.active) send('activateTab', { id: +el.dataset.id }); },
+  onTear: el => send('detachTab', { id: +el.dataset.id }),
   onDrop: (el, index) => {
     const id = +el.dataset.id, t = S.tabs.find(x => x.id === id);
     S.tabs = S.tabs.filter(x => x !== t); S.tabs.splice(index, 0, t);
@@ -316,7 +325,8 @@ addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.prevent
 
 // ---------------------------------------------------------------- hộp thoại
 
-function openModal(html) {
+function openModal(html, kind) {
+  $('#modal').dataset.kind = kind || '';
   $('#modal').innerHTML = `<button class="ibtn mx" data-close title="Đóng (Esc)" aria-label="Đóng">${use('x')}</button>` + html;
   $('#backdrop').hidden = false; $('#backdrop').classList.remove('closing');
   if (!modalOpen) { modalOpen = true; send('overlay', { on: true }); }
@@ -342,21 +352,40 @@ $('#modal').addEventListener('click', e => {
   if (act === 'whatsnew') openWhatsNew();
   else if (act === 'update') { closeModal(); send('checkUpdate'); }
   else if (act === 'folderOptions') send('folderOptions');
+  else if (act === 'keys') openKeys();
+  else if (act === 'settings') openSettings();
+  else if (act === 'theme') send('setTheme', { value: b.dataset.v });
+});
+$('#modal').addEventListener('change', e => {
+  if (e.target.matches('[data-opt]')) send('setOption', { name: e.target.dataset.opt, value: e.target.checked });
 });
 
 function openSettings() {
+  const chip = (v, label) => `<button class="chip${S.themeSetting === v ? ' on' : ''}" data-act="theme" data-v="${v}">${label}</button>`;
+  const opt = (name, label, desc) => `<label class="opt"><input type="checkbox" data-opt="${name}"${S[name] ? ' checked' : ''}><span>${label}<small>${desc}</small></span></label>`;
   openModal(`
     <h2>Cài đặt</h2>
+    <h3>Giao diện</h3>
+    <div class="chips">${chip('dark', 'Tối')}${chip('light', 'Sáng')}${chip('system', 'Theo Windows')}</div>
     <h3>Phiên bản</h3>
     <div class="rowb">
-      <span>MExplorer v${esc(S ? S.version : '')}</span>
+      <span>MExplorer v${esc(S.version)}</span>
       <button class="btn" data-act="update">${use('refresh')}Kiểm tra cập nhật</button>
       <button class="btn" data-act="whatsnew">${use('sparkles')}What's new</button>
     </div>
-    <h3>Windows Explorer</h3>
-    <div class="rowb"><button class="btn" data-act="folderOptions">${use('sliders')}Mở Folder Options</button></div>
-    <div class="desc">Cài đặt gốc của Explorer: hiện file ẩn, hiện đuôi file, kiểu mở thư mục…</div>
-    <h3>Phím tắt</h3>
+    <h3>Thay Explorer của Windows</h3>
+    ${opt('winE', 'Bấm <kbd>Win</kbd> <kbd>E</kbd> mở MExplorer', 'Thay cho cửa sổ Explorer mặc định của Windows.')}
+    ${opt('newWinTab', '“Mở trong cửa sổ mới” mở thành tab', 'Chuột phải vào thư mục > Open in new window sẽ mở tab mới trong MExplorer.')}
+    <h3>Khác</h3>
+    <div class="rowb">
+      <button class="btn" data-act="keys">${use('keyboard')}Phím tắt</button>
+      <button class="btn" data-act="folderOptions" title="Cài đặt gốc của Explorer: hiện file ẩn, hiện đuôi file…">${use('sliders')}Folder Options</button>
+    </div>`, 'settings');
+}
+
+function openKeys() {
+  openModal(`
+    <h2>Phím tắt</h2><div class="sub">Dùng được cả khi đang đứng trong khung file.</div>
     <div class="keys">
       <span><kbd>Ctrl</kbd> <kbd>T</kbd></span><span>Tab mới</span>
       <span><kbd>Ctrl</kbd> <kbd>W</kbd></span><span>Đóng tab (hoặc bấm chuột giữa vào tab)</span>
@@ -365,7 +394,10 @@ function openSettings() {
       <span><kbd>Ctrl</kbd> <kbd>L</kbd></span><span>Gõ đường dẫn</span>
       <span><kbd>Ctrl</kbd> <kbd>F</kbd></span><span>Tìm trong thư mục</span>
       <span><kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd></span><span>Lùi / tiến / lên thư mục cha</span>
-    </div>`);
+      <span>Kéo tab</span><span>Đổi chỗ; kéo ra ngoài thanh tab để tách thành cửa sổ riêng</span>
+      <span>Thả tab</span><span>Thả lên thanh tab của cửa sổ khác để gộp lại</span>
+    </div>
+    <div class="rowb" style="margin-top:16px;justify-content:flex-end"><button class="btn" data-act="settings">Quay lại Cài đặt</button></div>`);
 }
 
 async function openWhatsNew() {

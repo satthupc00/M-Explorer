@@ -9,7 +9,8 @@
     tabs: [mk('D:\\Spine Projects'), mk('D:\\Concept Art'), mk('C:\\Users\\Mondiro\\Downloads')],
     active: 1,
     bookmarks: ['Spine Projects', 'Cocos 2.1.3', 'Concept Art', 'Animation', '3D Models'].map(n => ({ name: n, path: 'D:\\' + n })),
-    update: { status: 'latest', version: '', progress: 0 }, maximized: false, overlay: false
+    update: { status: 'latest', version: '', progress: 0 }, maximized: false, overlay: false,
+    theme: new URLSearchParams(location.search).get('theme') || 'dark', winE: false, newWinTab: true
   };
   window.mockState = st;
   const cur = () => st.tabs.find(t => t.id === st.active);
@@ -32,7 +33,8 @@
       bookmarks: st.bookmarks,
       quick: ['Desktop', 'Downloads', 'Documents', 'Pictures', 'Videos', 'Music'].map(n => ({ name: n, path: 'C:\\Users\\Mondiro\\' + n })),
       drives: [{ name: 'This PC', path: PC, pc: true }, { name: 'Windows (C:)', path: 'C:\\' }, { name: 'Work (D:)', path: 'D:\\' }],
-      update: st.update, maximized: st.maximized, status: '6 mục'
+      update: st.update, maximized: st.maximized, status: '6 mục',
+      theme: st.theme === 'system' ? 'dark' : st.theme, themeSetting: st.theme, winE: st.winE, newWinTab: st.newWinTab
     })));
   }
   function go(t, p) { t.hist.splice(t.hi + 1); t.hist.push(p); t.hi = t.hist.length - 1; t.path = p; }
@@ -72,6 +74,9 @@
       case 'moveBookmark': { const b = st.bookmarks.splice(m.from, 1)[0]; st.bookmarks.splice(m.to, 0, b); break; }
       case 'renameBookmark': st.bookmarks[m.index].name = m.name; break;
       case 'win': if (m.action === 'max') st.maximized = !st.maximized; break;
+      case 'setTheme': st.theme = m.value; break;
+      case 'setOption': st[m.name] = m.value; break;
+      case 'detachTab': { const i = st.tabs.findIndex(x => x.id === m.id); if (st.tabs.length > 1) { st.tabs.splice(i, 1); if (st.active === m.id) st.active = st.tabs[0].id; } break; }
       case 'checkUpdate': window.recv({ type: 'toast', text: 'Bạn đang dùng bản mới nhất' }); break;
     }
     push();

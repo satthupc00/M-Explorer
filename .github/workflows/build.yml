@@ -46,6 +46,21 @@ jobs:
           if (Test-Path "$dir\log.txt") { Get-Content "$dir\log.txt" } else { Write-Host 'no log' }
           if (-not (Select-String -Path "$dir\log.txt" -Pattern 'SMOKE done' -Quiet)) { throw 'Smoke test failed' }
 
+      - name: Check Windows "open in new window" redirect (info only)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD 'verb-out.txt'
+          $key = 'HKCU:\Software\Classes\Folder\shell\opennewwindow\command'
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name '(default)' -Value "cmd.exe /c echo %1 > `"$out`""
+          Set-ItemProperty -Path $key -Name 'DelegateExecute' -Value ''
+          Start-Process -FilePath $env:WINDIR -Verb opennewwindow
+          Start-Sleep -Seconds 4
+          if (Test-Path $out) { Write-Host "VERB REDIRECT OK: $(Get-Content $out)" } else { Write-Host 'VERB REDIRECT NOT TRIGGERED' }
+          Remove-Item -Path 'HKCU:\Software\Classes\Folder\shell\opennewwindow' -Recurse -Force
+          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object -First 3 | Format-Table Id, MainWindowTitle
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

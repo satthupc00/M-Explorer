@@ -5,7 +5,13 @@ public sealed class DarkMenu : ContextMenuStrip
 {
     sealed class Colors : ProfessionalColorTable
     {
-        static readonly Color Panel = Color.FromArgb(0x26, 0x29, 0x2F), Line = Color.FromArgb(0x36, 0x3A, 0x42), Sel = Color.FromArgb(0x3A, 0x24, 0x26);
+        readonly Color Panel, Line, Sel;
+        public Colors(bool dark)
+        {
+            Panel = dark ? Color.FromArgb(0x26, 0x29, 0x2F) : Color.FromArgb(0xF6, 0xF7, 0xF9);
+            Line = dark ? Color.FromArgb(0x36, 0x3A, 0x42) : Color.FromArgb(0xD3, 0xD7, 0xDE);
+            Sel = dark ? Color.FromArgb(0x3A, 0x24, 0x26) : Color.FromArgb(0xFB, 0xE3, 0xE3);
+        }
         public override Color ToolStripDropDownBackground => Panel;
         public override Color ImageMarginGradientBegin => Panel;
         public override Color ImageMarginGradientMiddle => Panel;
@@ -19,8 +25,9 @@ public sealed class DarkMenu : ContextMenuStrip
 
     public DarkMenu()
     {
-        Renderer = new ToolStripProfessionalRenderer(new Colors()) { RoundedEdges = false };
-        ForeColor = Color.FromArgb(0xE8, 0xE9, 0xEC);
+        bool dark = App.Dark;
+        Renderer = new ToolStripProfessionalRenderer(new Colors(dark)) { RoundedEdges = false };
+        ForeColor = dark ? Color.FromArgb(0xE8, 0xE9, 0xEC) : Color.FromArgb(0x1F, 0x21, 0x26);
         ShowImageMargin = false;
         Font = new Font("Segoe UI", 9.5f);
     }

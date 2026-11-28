@@ -1,14 +1,17 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "date": "2026-11-28",
   "new": [
-    "Mở nhiều thư mục bằng tab như Chrome, kéo để đổi chỗ tab",
-    "Thanh bookmark: bấm ngôi sao để ghim thư mục hay dùng",
-    "Khung file là Explorer thật của Windows: chuột phải, kéo thả, thumbnail như cũ",
-    "Nhớ các tab đang mở cho lần sau",
-    "Nút mở Folder Options gốc của Windows",
-    "Tự kiểm tra và cài bản cập nhật mới"
+    "Kéo tab ra ngoài thanh tab để tách thành cửa sổ riêng, thả lên thanh tab của cửa sổ khác để gộp lại",
+    "Tuỳ chọn bấm Win + E mở MExplorer (bật trong Cài đặt)",
+    "\"Mở trong cửa sổ mới\" của Windows giờ mở thành tab trong MExplorer",
+    "Hai giao diện Tối và Sáng (hoặc theo Windows), khung file đổi màu theo",
+    "Mở MExplorer lần nữa sẽ thêm tab vào cửa sổ đang chạy thay vì mở app thứ hai"
   ],
-  "improved": [],
+  "improved": [
+    "Logo mới không còn nền trắng",
+    "Phím tắt gom vào một nút \"Phím tắt\" trong Cài đặt",
+    "Bấm Esc khi đang kéo tab để huỷ"
+  ],
   "fixed": []
 }

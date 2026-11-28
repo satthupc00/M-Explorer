@@ -102,12 +102,19 @@ public static class Shell
     [DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetPreferredAppMode(int mode);
     [DllImport("uxtheme.dll", EntryPoint = "#136")] static extern void FlushMenuThemes();
 
-    /// Cho phép khung file + menu theo chế độ tối của Windows (nếu Windows đang bật Dark).
-    public static void AllowDarkMode()
+    /// Ép khung file + menu của Windows theo theme của app (2 = tối, 3 = sáng).
+    public static void SetAppMode(bool dark)
     {
-        try { if (Environment.OSVersion.Version.Build >= 17763) { SetPreferredAppMode(1); FlushMenuThemes(); } }
-        catch (Exception ex) { Log.Write("AllowDarkMode: " + ex.Message); }
+        try { if (Environment.OSVersion.Version.Build >= 17763) { SetPreferredAppMode(dark ? 2 : 3); FlushMenuThemes(); } }
+        catch (Exception ex) { Log.Write("SetAppMode: " + ex.Message); }
     }
+
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int pid);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lParam);
+    public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 
     public static IntPtr Parse(string path)
     {

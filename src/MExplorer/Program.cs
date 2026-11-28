@@ -7,7 +7,8 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        VelopackApp.Build().Run();
+        // Khi gỡ app: trả Win+E và "Mở trong cửa sổ mới" về cho Explorer của Windows
+        VelopackApp.Build().OnBeforeUninstallFastCallback(_ => ShellIntegration.Apply(false, false)).Run();
 
         string? smokeDir = null, openPath = null;
         for (int i = 0; i < args.Length; i++)
@@ -15,14 +16,35 @@ static class Program
             if (args[i] == "--smoke" && i + 1 < args.Length) smokeDir = args[++i];
             else if (!args[i].StartsWith("--")) openPath = args[i];
         }
-        if (smokeDir != null) Log.Dir = smokeDir;
+        if (smokeDir != null) { Log.Dir = smokeDir; App.SmokeDir = smokeDir; }
+        else if (!SingleInstance.TryBecomePrimary() && SingleInstance.SendToPrimary(openPath ?? "")) return;
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Log.Write("UI exception: " + e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Fatal: " + e.ExceptionObject);
 
         ApplicationConfiguration.Initialize();
-        Shell.AllowDarkMode();
-        Application.Run(new MainForm(openPath, smokeDir));
+        App.Settings = Settings.Load();
+        App.Updater = new Updater();
+        Shell.SetAppMode(App.Dark);
+
+        var first = new MainForm(null);
+        first.RestoreSession(openPath);
+        first.Show();
+
+        if (smokeDir == null)
+        {
+            ShellIntegration.Apply(App.Settings.WinE, App.Settings.NewWindowAsTab);
+            SingleInstance.Listen(path =>
+            {
+                var w = App.Current;
+                if (w != null && w.IsHandleCreated) w.BeginInvoke(() => (App.Current ?? w).OpenExternal(path));
+            });
+        }
+        Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) =>
+        {
+            if (e.Category == Microsoft.Win32.UserPreferenceCategory.General && App.Settings.Theme == "system") App.Current?.BeginInvoke(App.ApplyTheme);
+        };
+        Application.Run();
     }
 }

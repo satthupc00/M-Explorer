@@ -15,6 +15,12 @@ public sealed class Settings
     public List<string> TabTitles { get; set; } = new();
     public int Active { get; set; }
     public List<Bookmark> Bookmarks { get; set; } = new();
+    /// dark | light | system
+    public string Theme { get; set; } = "dark";
+    /// Bấm Win+E mở MExplorer
+    public bool WinE { get; set; }
+    /// "Mở trong cửa sổ mới" của Windows mở thành tab MExplorer
+    public bool NewWindowAsTab { get; set; } = true;
 
     public static string FilePath => System.IO.Path.Combine(Log.Dir, "settings.json");
 

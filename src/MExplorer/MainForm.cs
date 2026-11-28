@@ -11,15 +11,17 @@ namespace MExplorer;
 /// khung Explorer thật của tab đang mở được đặt đè lên đúng vùng "view" của giao diện.
 public sealed class MainForm : Form, IMessageFilter
 {
-    static readonly Color Chrome = Color.FromArgb(0x1F, 0x21, 0x26);
+    static Color Chrome => App.Dark ? Color.FromArgb(0x1F, 0x21, 0x26) : Color.FromArgb(0xE9, 0xEB, 0xEF);
 
     readonly WebView2 _web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Chrome };
     readonly List<ExplorerTab> _tabs = new();
-    readonly Settings _settings;
-    readonly Updater _updater = new();
+    Settings _settings => App.Settings;
+    Updater _updater => App.Updater;
+    readonly Action _onUpdater;
+    int _startActive;
     readonly System.Windows.Forms.Timer _statusTimer = new() { Interval = 600 };
     readonly Dictionary<string, string> _nameCache = new(StringComparer.OrdinalIgnoreCase);
-    readonly string? _smokeDir;
+    string? _smokeDir => App.SmokeDir;
 
     ExplorerTab? _active;
     bool _webReady, _overlay;
@@ -28,30 +30,53 @@ public sealed class MainForm : Form, IMessageFilter
     string _status = "";
     object[] _quick = Array.Empty<object>(), _drives = Array.Empty<object>();
 
-    public MainForm(string? openPath, string? smokeDir)
+    /// bounds = null: cửa sổ đầu tiên, lấy lại vị trí lần trước. Có bounds: cửa sổ tách ra từ 1 tab.
+    public MainForm(Rectangle? bounds)
     {
-        _smokeDir = smokeDir;
-        _settings = Settings.Load();
-
         Text = "MExplorer";
         BackColor = Chrome;
         MinimumSize = new Size(760, 440);
         StartPosition = FormStartPosition.Manual;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        RestoreWindow();
+        if (bounds == null) RestoreWindow(); else Bounds = bounds.Value;
 
         Controls.Add(_web);
         Application.AddMessageFilter(this);
+        App.Windows.Add(this);
 
-        // Khôi phục tab của lần trước
-        for (int i = 0; i < _settings.Tabs.Count; i++)
-            AddTab(_settings.Tabs[i], i < _settings.TabTitles.Count ? _settings.TabTitles[i] : null, activate: false);
-        if (!string.IsNullOrWhiteSpace(openPath)) { AddTab(openPath!, null, false); _settings.Active = _tabs.Count - 1; }
-        if (_tabs.Count == 0) AddTab(Shell.ThisPC, null, false);
-
-        _updater.Changed += () => { if (IsHandleCreated && !IsDisposed) BeginInvoke(PushState); };
+        _onUpdater = () => { if (IsHandleCreated && !IsDisposed) BeginInvoke(PushState); };
+        _updater.Changed += _onUpdater;
         _statusTimer.Tick += (_, _) => UpdateStatus();
     }
+
+    /// Mở lại các tab của lần trước (+ thư mục được yêu cầu mở, nếu có).
+    public void RestoreSession(string? openPath)
+    {
+        for (int i = 0; i < _settings.Tabs.Count; i++)
+            AddTab(_settings.Tabs[i], i < _settings.TabTitles.Count ? _settings.TabTitles[i] : null, activate: false);
+        _startActive = _settings.Active;
+        if (!string.IsNullOrWhiteSpace(openPath)) { AddTab(openPath!, null, false); _startActive = _tabs.Count - 1; }
+        if (_tabs.Count == 0) AddTab(Shell.ThisPC, null, false);
+    }
+
+    /// App được gọi lần nữa (Win+E, "Mở trong cửa sổ mới", shortcut…): mở thành tab ở cửa sổ này.
+    public void OpenExternal(string path)
+    {
+        if (WindowState == FormWindowState.Minimized) Shell.ShowWindow(Handle, 9 /*SW_RESTORE*/);
+        Shell.SetForegroundWindow(Handle);
+        Activate();
+        if (string.IsNullOrWhiteSpace(path)) NewTab(""); else Go(path, true);
+    }
+
+    public void ApplyTheme()
+    {
+        BackColor = Chrome;
+        _web.DefaultBackgroundColor = Chrome;
+        foreach (var t in _tabs) t.ThemeChanged();
+        PushState();
+    }
+
+    protected override void OnActivated(EventArgs e) { base.OnActivated(e); App.Touch(this); }
 
     // ------------------------------------------------------------------ cửa sổ
 
@@ -127,8 +152,21 @@ public sealed class MainForm : Form, IMessageFilter
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        SaveSettings();
+        // Cửa sổ cuối cùng đóng thì nhớ lại các tab + vị trí cho lần mở sau
+        if (App.Windows.Count == 1 && _tabs.Count > 0) SaveSettings();
         base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        _statusTimer.Stop();
+        _updater.Changed -= _onUpdater;
+        Application.RemoveMessageFilter(this);
+        App.Windows.Remove(this);
+        foreach (var t in _tabs.ToList()) { t.Changed -= OnTabChanged; t.Dispose(); }
+        _tabs.Clear();
+        if (App.Windows.Count == 0) Application.ExitThread();
     }
 
     void SaveSettings()
@@ -169,7 +207,7 @@ public sealed class MainForm : Form, IMessageFilter
                 catch (Exception ex) { Log.Write("WebMessage: " + ex); }
             };
             core.NewWindowRequested += (_, a) => a.Handled = true;
-            core.Navigate("https://mexplorer.app/index.html");
+            core.Navigate("https://mexplorer.app/index.html?theme=" + (App.Dark ? "dark" : "light"));
         }
         catch (Exception ex)
         {
@@ -207,7 +245,7 @@ public sealed class MainForm : Form, IMessageFilter
             case "ready":
                 _webReady = true;
                 BuildSidebar();
-                Activate(_tabs[Math.Clamp(_settings.Active, 0, _tabs.Count - 1)]);
+                if (_tabs.Count > 0) Activate(_active ?? _tabs[Math.Clamp(_startActive, 0, _tabs.Count - 1)]);
                 _statusTimer.Start();
                 _ = _updater.CheckAsync();
                 if (_smokeDir != null) StartSmoke();
@@ -245,7 +283,7 @@ public sealed class MainForm : Form, IMessageFilter
                         var b = _settings.Bookmarks[from];
                         _settings.Bookmarks.RemoveAt(from);
                         _settings.Bookmarks.Insert(Math.Clamp(to, 0, _settings.Bookmarks.Count), b);
-                        _settings.Save(); PushState();
+                        _settings.Save(); App.PushAll();
                     }
                     break;
                 }
@@ -254,7 +292,7 @@ public sealed class MainForm : Form, IMessageFilter
                     int i = Int(m, "index"); var name = Str(m, "name").Trim();
                     if (i >= 0 && i < _settings.Bookmarks.Count && name.Length > 0)
                     {
-                        _settings.Bookmarks[i].Name = name; _settings.Save(); PushState();
+                        _settings.Bookmarks[i].Name = name; _settings.Save(); App.PushAll();
                     }
                     break;
                 }
@@ -265,6 +303,26 @@ public sealed class MainForm : Form, IMessageFilter
             case "checkUpdate": _ = CheckUpdateManual(); break;
             case "applyUpdate": _ = _updater.ApplyAsync(); break;
             case "focusView": _active?.FocusView(); break;
+            case "detachTab": if (tab != null) DetachTab(tab, true); break;
+            case "setTheme":
+                {
+                    var v = Str(m, "value");
+                    if (v is "dark" or "light" or "system") { _settings.Theme = v; _settings.Save(); App.ApplyTheme(); }
+                    break;
+                }
+            case "setOption":
+                {
+                    bool val = m.TryGetProperty("value", out var pv) && pv.ValueKind == JsonValueKind.True;
+                    switch (Str(m, "name"))
+                    {
+                        case "winE": _settings.WinE = val; break;
+                        case "newWinTab": _settings.NewWindowAsTab = val; break;
+                    }
+                    _settings.Save();
+                    if (_smokeDir == null) ShellIntegration.Apply(_settings.WinE, _settings.NewWindowAsTab);
+                    App.PushAll();
+                    break;
+                }
         }
     }
 
@@ -322,6 +380,7 @@ public sealed class MainForm : Form, IMessageFilter
     {
         int i = _tabs.IndexOf(t);
         if (i < 0) return;
+        if (_tabs.Count == 1 && App.Windows.Count > 1) { Close(); return; }   // còn cửa sổ khác: đóng luôn cửa sổ này
         if (_tabs.Count == 1) { AddTab(Shell.ThisPC, null, false); }
         _tabs.Remove(t);
         Controls.Remove(t.Host);
@@ -329,6 +388,89 @@ public sealed class MainForm : Form, IMessageFilter
         else PushState();
         t.Changed -= OnTabChanged;
         t.Dispose();
+    }
+
+    // ---- tháo tab ra cửa sổ riêng / gộp tab vào cửa sổ khác ----
+
+    void ReleaseTab(ExplorerTab t)
+    {
+        int i = _tabs.IndexOf(t);
+        if (i < 0) return;
+        _tabs.RemoveAt(i);
+        t.Changed -= OnTabChanged;
+        t.Host.Visible = false;
+        Controls.Remove(t.Host);
+        if (_active == t)
+        {
+            _active = null;
+            if (_tabs.Count > 0) Activate(_tabs[Math.Min(i, _tabs.Count - 1)]);
+        }
+        else PushState();
+    }
+
+    void Adopt(ExplorerTab t)
+    {
+        t.Changed += OnTabChanged;
+        _tabs.Add(t);
+        Controls.Add(t.Host);
+        if (_webReady) Activate(t); else _active = t;
+    }
+
+    Rectangle HeaderScreenRect()
+    {
+        double k = DeviceDpi / 96.0;
+        return new Rectangle(PointToScreen(Point.Empty), new Size(ClientSize.Width, (int)(58 * k)));
+    }
+
+    /// Tháo 1 tab thành cửa sổ mới. drag = true: người dùng đang giữ chuột kéo tab ra,
+    /// cửa sổ mới đi theo chuột, thả lên thanh tab của cửa sổ khác thì gộp vào đó.
+    public MainForm DetachTab(ExplorerTab t, bool drag)
+    {
+        MainForm target = this;
+        if (_tabs.Count > 1)
+        {
+            double k = DeviceDpi / 96.0;
+            var size = WindowState == FormWindowState.Normal ? Size : RestoreBounds.Size;
+            var cur = Cursor.Position;
+            var b = drag
+                ? new Rectangle(cur.X - (int)(300 * k), cur.Y - (int)(30 * k), size.Width, size.Height)
+                : new Rectangle(Left + (int)(40 * k), Top + (int)(40 * k), size.Width, size.Height);
+            ReleaseTab(t);
+            target = new MainForm(b);
+            target.Adopt(t);
+            target.Show();
+        }
+        if (drag) BeginInvoke(target.DragMoveAndMerge);
+        return target;
+    }
+
+    void DragMoveAndMerge()
+    {
+        if (IsDisposed || (Shell.GetAsyncKeyState(0x01) & 0x8000) == 0) return;   // đã nhả chuột
+        if (WindowState == FormWindowState.Maximized)
+        {
+            double k = DeviceDpi / 96.0;
+            var size = RestoreBounds.Size; var cur = Cursor.Position;
+            WindowState = FormWindowState.Normal;
+            Bounds = new Rectangle(cur.X - (int)(300 * k), cur.Y - (int)(30 * k), size.Width, size.Height);
+        }
+        var p = Cursor.Position;
+        Shell.ReleaseCapture();
+        // Vòng kéo cửa sổ của Windows: lệnh này chỉ trả về khi người dùng nhả chuột
+        Shell.SendMessage(Handle, 0x00A1 /*WM_NCLBUTTONDOWN*/, (IntPtr)2 /*HTCAPTION*/, (IntPtr)(((p.Y & 0xFFFF) << 16) | (p.X & 0xFFFF)));
+        if (IsDisposed) return;
+        p = Cursor.Position;
+        var other = App.Windows.LastOrDefault(w => w != this && !w.IsDisposed && w.WindowState != FormWindowState.Minimized && w.HeaderScreenRect().Contains(p));
+        other?.AbsorbFrom(this);
+    }
+
+    /// Gộp toàn bộ tab của cửa sổ src vào cửa sổ này rồi đóng src.
+    public void AbsorbFrom(MainForm src)
+    {
+        foreach (var t in src._tabs.ToList()) { src.ReleaseTab(t); Adopt(t); }
+        src.Close();
+        Shell.SetForegroundWindow(Handle);
+        Activate();
     }
 
     void CycleTab(int dir)
@@ -383,7 +525,7 @@ public sealed class MainForm : Form, IMessageFilter
         if (i >= 0) { _settings.Bookmarks.RemoveAt(i); Toast("Đã bỏ bookmark"); }
         else { _settings.Bookmarks.Add(new Bookmark { Name = _active.Title, Path = _active.Path }); Toast("Đã thêm bookmark"); }
         _settings.Save();
-        PushState();
+        App.PushAll();
     }
 
     void ShowMarkMenu(int index)
@@ -395,7 +537,7 @@ public sealed class MainForm : Form, IMessageFilter
             .Item("Mở trong tab mới", () => Go(b.Path, true))
             .Sep()
             .Item("Đổi tên…", () => Post(new { type = "renameMark", index, name = b.Name }))
-            .Item("Xoá bookmark", () => { _settings.Bookmarks.Remove(b); _settings.Save(); PushState(); })
+            .Item("Xoá bookmark", () => { _settings.Bookmarks.Remove(b); _settings.Save(); App.PushAll(); })
             .Show(Cursor.Position);
     }
 
@@ -404,6 +546,7 @@ public sealed class MainForm : Form, IMessageFilter
         new DarkMenu()
             .Item("Tab mới\tCtrl+T", () => NewTab(""))
             .Item("Nhân đôi tab", () => AddTab(t.Path, t.Title, true, _tabs.IndexOf(t) + 1))
+            .Item("Chuyển sang cửa sổ mới", () => DetachTab(t, false), _tabs.Count > 1)
             .Sep()
             .Item("Đóng tab\tCtrl+W", () => CloseTab(t))
             .Item("Đóng các tab khác", () =>
@@ -474,7 +617,7 @@ public sealed class MainForm : Form, IMessageFilter
         return list.ToArray();
     }
 
-    void PushState()
+    public void PushState()
     {
         if (!_webReady || _active == null) return;
         Post(new
@@ -494,6 +637,10 @@ public sealed class MainForm : Form, IMessageFilter
             drives = _drives,
             update = new { status = _updater.Status, version = _updater.NewVersion, progress = _updater.Progress },
             maximized = WindowState == FormWindowState.Maximized,
+            theme = App.Dark ? "dark" : "light",
+            themeSetting = _settings.Theme,
+            winE = _settings.WinE,
+            newWinTab = _settings.NewWindowAsTab,
             status = _status
         });
     }
@@ -599,19 +746,40 @@ public sealed class MainForm : Form, IMessageFilter
 
     // ------------------------------------------------------------------ tự kiểm tra khi build (CI)
 
-    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lParam);
-    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
-
     string SmokeState()
     {
         var (total, sel) = _active?.Counts() ?? (-2, 0);
         return $"tabs={_tabs.Count} created={_active?.Created} path={_active?.Path} title={_active?.Title} items={total} back={_active?.CanBack} fwd={_active?.CanForward} " +
-               $"marks={_settings.Bookmarks.Count} hostVisible={_active?.Host.Visible} host={_active?.Host.Bounds}";
+               $"marks={_settings.Bookmarks.Count} hostVisible={_active?.Host.Visible} host={_active?.Host.Bounds} windows={App.Windows.Count}";
+    }
+
+    Bitmap SmokeShot(string label)
+    {
+        Shell.SetForegroundWindow(Handle); Activate();
+        Application.DoEvents();
+        var bmp = new Bitmap(Width, Height);
+        using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(Location, Point.Empty, Size);
+        var origin = PointToScreen(Point.Empty);
+        double k = DeviceDpi / 96.0;
+        string Px(string name, double x, double y)
+        {
+            int px = origin.X - Left + (int)(x * k), py = origin.Y - Top + (int)(y * k);
+            if (px < 0 || py < 0 || px >= bmp.Width || py >= bmp.Height) return name + "=out";
+            var c = bmp.GetPixel(px, py);
+            return $"{name}=#{c.R:X2}{c.G:X2}{c.B:X2}";
+        }
+        double cw = ClientSize.Width / k, ch = ClientSize.Height / k;
+        Log.Write($"SMOKE pixels[{label}] " + string.Join(" ",
+            Px("header", 200, 8), Px("nav", 5, 80), Px("side", 5, ch - 80), Px("footer", cw / 2, ch - 5),
+            Px("viewTopLeft", 240, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60)));
+        return bmp;
     }
 
     void StartSmoke()
     {
+        if (App.Windows.Count > 1 || App.Windows[0] != this) return;   // chỉ cửa sổ đầu tiên chạy kịch bản
         int step = 0;
+        MainForm? second = null;
         var t = new System.Windows.Forms.Timer { Interval = 4000 };
         t.Tick += (_, _) =>
         {
@@ -628,39 +796,19 @@ public sealed class MainForm : Form, IMessageFilter
                     case 2: _active?.Forward(); return;
                     case 3: _active?.Up(); return;
                     case 4: ToggleBookmark(); NewTab(""); return;
-                    case 5: CycleTab(1); return;
+                    case 5: CycleTab(1); Go(Environment.GetFolderPath(Environment.SpecialFolder.Windows), false); return;
+                    case 6: SmokeShot("dark").Dispose(); _settings.Theme = "light"; App.ApplyTheme(); return;
+                    case 7:
+                        using (var b = SmokeShot("light")) b.Save(Path.Combine(_smokeDir!, "smoke.png"), ImageFormat.Png);
+                        second = DetachTab(_active!, false); return;
+                    case 8: Log.Write("SMOKE detached: " + second?.SmokeState()); return;
+                    case 9: if (second != null && second != this) AbsorbFrom(second); return;
                 }
                 t.Stop();
                 var classes = new List<string>();
-                if (_active != null) EnumChildWindows(_active.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
+                if (_active != null) Shell.EnumChildWindows(_active.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
                 Log.Write("SMOKE children=" + string.Join(",", classes.Distinct()));
-                Activate();
-                Application.DoEvents();
-                using var bmp = new Bitmap(Width, Height);
-                using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(Location, Point.Empty, Size);
-                bmp.Save(Path.Combine(_smokeDir!, "smoke.png"), ImageFormat.Png);
-                // Lấy mẫu màu vài điểm để biết giao diện và khung file có vẽ ra không
-                var origin = PointToScreen(Point.Empty);
-                double k = DeviceDpi / 96.0;
-                string Px(string name, double x, double y)
-                {
-                    int px = origin.X - Left + (int)(x * k), py = origin.Y - Top + (int)(y * k);
-                    if (px < 0 || py < 0 || px >= bmp.Width || py >= bmp.Height) return name + "=out";
-                    var c = bmp.GetPixel(px, py);
-                    return $"{name}=#{c.R:X2}{c.G:X2}{c.B:X2}";
-                }
-                var cs = ClientSize;
-                double cw = cs.Width / k, ch = cs.Height / k;
-                Log.Write("SMOKE pixels " + string.Join(" ",
-                    Px("header", 200, 8), Px("nav", 5, 80), Px("marks", 5, 125), Px("side", 5, ch - 80), Px("footer", cw / 2, ch - 5),
-                    Px("viewTopLeft", 240, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60),
-                    Px("closeBtn", cw - 23, 29), Px("windowTop", cw / 2, 1)));
-                int distinct = 0; var seen = new HashSet<int>();
-                for (int y = (int)(150 * k); y < (int)((ch - 40) * k); y += 7)
-                    for (int x = (int)(240 * k); x < (int)((cw - 10) * k); x += 7)
-                        if (x < bmp.Width && y < bmp.Height && seen.Add(bmp.GetPixel(x, y).ToArgb())) distinct++;
-                Log.Write($"SMOKE viewDistinctColors={distinct}");
-                Log.Write("SMOKE done");
+                Log.Write(App.Windows.Count == 1 && _tabs.Count == 2 ? "SMOKE done" : "SMOKE FAILED merge");
             }
             catch (Exception ex) { Log.Write("SMOKE error: " + ex); }
             Close();
