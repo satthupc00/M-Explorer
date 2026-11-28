@@ -40,7 +40,7 @@ jobs:
           $env:PATH = "C:\mingw64\bin;$env:PATH"
           g++ -std=c++17 -O2 -shared -municode -static -static-libgcc -static-libstdc++ -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 `
             -o src/MExplorer/MExplorerHook.dll src/MExplorerHook/hook.cpp `
-            -lgdiplus -luxtheme -ldwmapi -lshell32 -lole32 -luuid -luser32 -lgdi32 -ladvapi32
+            -lgdiplus -luxtheme -ldwmapi -lshell32 -lole32 -loleaut32 -luuid -luser32 -lgdi32 -ladvapi32
           if ($LASTEXITCODE -ne 0) { throw 'add-on build failed' }
           objdump -p src/MExplorer/MExplorerHook.dll | Select-String 'DLL Name'
 

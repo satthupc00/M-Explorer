@@ -13,6 +13,8 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include <exdisp.h>
+#include <servprov.h>
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <algorithm>
@@ -37,17 +39,13 @@ static const wchar_t* K_CHILD = L"MxChildProc";
 static const wchar_t* K_STATE = L"MxState";
 static const int MARK_H = 30;            // hàng bookmark (px ở 100%)
 static const UINT WM_MX_SYNC = WM_APP + 0x4D1;
-static UINT WM_MX_CMD, WM_MX_ADDTAB, WM_MX_DROPHINT, WM_MX_RELOAD, WM_MX_DETACH;
+static UINT WM_MX_CMD, WM_MX_DROPHINT, WM_MX_RELOAD, WM_MX_DETACH;
 static thread_local bool t_init = false;
 static thread_local HHOOK t_kbd = nullptr;
 static ULONG_PTR g_gdipToken = 0;
 
-static std::mutex g_mx;                  // bảo vệ g_frames, g_bookmarks
-static std::vector<HWND> g_frames;
-static HWND g_lastActive = nullptr;
-static DWORD g_noMergeUntil = 0;         // cửa sổ mở ra do tách tab: không tự gộp lại
-static POINT g_tearPos = { -1, -1 };
-static DWORD g_tearUntil = 0;
+static std::mutex g_mx;                  // bảo vệ g_bookmarks
+static const ULONG_PTR COPY_ADDTAB = 0x4D584154;   // 'MXAT': gửi 1 tab sang cửa sổ khác (kể cả khác tiến trình)
 
 struct Bookmark { std::wstring name, path; HICON icon = nullptr; };
 static std::vector<Bookmark> g_bookmarks;
@@ -108,6 +106,16 @@ static bool IsClass(HWND h, const wchar_t* cls)
     wchar_t b[64]; GetClassNameW(h, b, 64); return wcscmp(b, cls) == 0;
 }
 
+// Mọi cửa sổ Explorer đã có MExplorer (ở mọi tiến trình explorer.exe), theo thứ tự chồng: trên cùng trước
+static std::vector<HWND> AllFrames()
+{
+    std::vector<HWND> v;
+    EnumWindows([](HWND h, LPARAM l) -> BOOL {
+        if (IsClass(h, L"CabinetWClass") && GetPropW(h, L"MxState")) ((std::vector<HWND>*)l)->push_back(h);
+        return TRUE; }, (LPARAM)&v);
+    return v;
+}
+
 // Tự "móc" thủ tục cửa sổ (không dùng comctl32 để DLL nạp được ở mọi nơi)
 static WNDPROC OldProc(HWND h, const wchar_t* key) { return (WNDPROC)GetPropW(h, key); }
 static bool Hook(HWND h, const wchar_t* key, WNDPROC proc)
@@ -133,36 +141,38 @@ static void LaunchHost(const wchar_t* args)
 
 // ======================================================================= shell: vị trí hiện tại, chuyển thư mục
 
-static IShellBrowser* Browser(HWND frame) { return (IShellBrowser*)SendMessageW(frame, WM_USER + 7, 0, 0); }
-
-static PIDLIST_ABSOLUTE CurrentPidl(HWND frame)
+// IShellBrowser của 1 cửa sổ Explorer (cách nhanh: WM_USER+7; dự phòng: danh sách cửa sổ Shell của Windows)
+static IShellBrowser* FindBrowser(HWND frame)
 {
-    IShellBrowser* sb = Browser(frame);
-    if (!sb) return nullptr;
-    IShellView* sv = nullptr;
-    PIDLIST_ABSOLUTE pidl = nullptr;
-    if (SUCCEEDED(sb->QueryActiveShellView(&sv)) && sv)
+    IShellBrowser* sb = (IShellBrowser*)SendMessageW(frame, WM_USER + 7, 0, 0);
+    if (sb) { sb->AddRef(); return sb; }
+    IShellWindows* sw = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_IShellWindows, (void**)&sw)) || !sw) return nullptr;
+    long n = 0; sw->get_Count(&n);
+    for (long i = 0; i < n && !sb; i++)
     {
-        IFolderView* fv = nullptr;
-        if (SUCCEEDED(sv->QueryInterface(IID_IFolderView, (void**)&fv)) && fv)
+        VARIANT v; VariantInit(&v); v.vt = VT_I4; v.lVal = i;
+        IDispatch* d = nullptr;
+        if (FAILED(sw->Item(v, &d)) || !d) continue;
+        IWebBrowserApp* wb = nullptr;
+        if (SUCCEEDED(d->QueryInterface(IID_IWebBrowserApp, (void**)&wb)) && wb)
         {
-            IPersistFolder2* pf = nullptr;
-            if (SUCCEEDED(fv->GetFolder(IID_IPersistFolder2, (void**)&pf)) && pf)
+            SHANDLE_PTR hw = 0;
+            if (SUCCEEDED(wb->get_HWND(&hw)) && (HWND)hw == frame)
             {
-                pf->GetCurFolder(&pidl);
-                pf->Release();
+                IServiceProvider* sp = nullptr;
+                if (SUCCEEDED(wb->QueryInterface(IID_IServiceProvider, (void**)&sp)) && sp)
+                {
+                    sp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&sb);
+                    sp->Release();
+                }
             }
-            fv->Release();
+            wb->Release();
         }
-        sv->Release();
+        d->Release();
     }
-    return pidl;
-}
-
-static bool Browse(HWND frame, PCIDLIST_ABSOLUTE pidl, UINT flags = SBSP_SAMEBROWSER | SBSP_ABSOLUTE)
-{
-    IShellBrowser* sb = Browser(frame);
-    return sb && pidl && SUCCEEDED(sb->BrowseObject(pidl, flags));
+    sw->Release();
+    return sb;
 }
 
 static std::wstring PidlName(PCIDLIST_ABSOLUTE pidl, SIGDN kind)
@@ -266,9 +276,7 @@ static void SaveBookmarksLocked()
 
 static void BroadcastReload()
 {
-    std::vector<HWND> fr;
-    { std::lock_guard<std::mutex> lk(g_mx); fr = g_frames; }
-    for (HWND h : fr) PostMessageW(h, WM_MX_RELOAD, 0, 0);
+    for (HWND h : AllFrames()) PostMessageW(h, WM_MX_RELOAD, 0, 0);
 }
 
 // ======================================================================= trạng thái mỗi cửa sổ
@@ -295,7 +303,49 @@ struct Frame
     HWND hintTarget = nullptr;
     int dropHint = -1;   // chỗ chèn khi tab từ cửa sổ khác rê vào
     bool pulse = false;
+    IShellBrowser* sb = nullptr;
+    POINT tearPos = { -1, -1 };
 };
+
+static IShellBrowser* SB(Frame* f)
+{
+    if (!f->sb)
+    {
+        f->sb = FindBrowser(f->hwnd);
+        static bool logged = false;
+        if (!logged) { logged = true; Log(L"IShellBrowser %ls", f->sb ? L"ok" : L"NOT FOUND"); }
+    }
+    return f->sb;
+}
+
+static PIDLIST_ABSOLUTE CurrentPidl(Frame* f)
+{
+    IShellBrowser* sb = SB(f);
+    if (!sb) return nullptr;
+    IShellView* sv = nullptr;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(sb->QueryActiveShellView(&sv)) && sv)
+    {
+        IFolderView* fv = nullptr;
+        if (SUCCEEDED(sv->QueryInterface(IID_IFolderView, (void**)&fv)) && fv)
+        {
+            IPersistFolder2* pf = nullptr;
+            if (SUCCEEDED(fv->GetFolder(IID_IPersistFolder2, (void**)&pf)) && pf) { pf->GetCurFolder(&pidl); pf->Release(); }
+            fv->Release();
+        }
+        sv->Release();
+    }
+    return pidl;
+}
+
+static bool Browse(Frame* f, PCIDLIST_ABSOLUTE pidl, UINT flags = SBSP_SAMEBROWSER | SBSP_ABSOLUTE)
+{
+    IShellBrowser* sb = SB(f);
+    if (!sb || !pidl) return false;
+    HRESULT hr = sb->BrowseObject(pidl, flags);
+    if (FAILED(hr)) Log(L"BrowseObject hr=0x%08X", (unsigned)hr);
+    return SUCCEEDED(hr);
+}
 
 static Frame* State(HWND frame) { return (Frame*)GetPropW(frame, K_STATE); }
 static int CapH(HWND frame) { int v = (int)(INT_PTR)GetPropW(frame, L"MxCapH"); return v > 0 ? v : Scale(frame, 31); }
@@ -318,7 +368,7 @@ static void DumpState(Frame* f, const wchar_t* why)
 {
     std::wstring s;
     for (size_t i = 0; i < f->tabs.size(); i++) { if (i) s += L" | "; s += f->tabs[i].title; if ((int)i == f->active) s += L"*"; }
-    size_t nf, nb; { std::lock_guard<std::mutex> lk(g_mx); nf = g_frames.size(); nb = g_bookmarks.size(); }
+    size_t nf = AllFrames().size(), nb; { std::lock_guard<std::mutex> lk(g_mx); nb = g_bookmarks.size(); }
     Log(L"STATE %ls frame=%p frames=%zu marks=%zu tabs=[%ls]", why, f->hwnd, nf, nb, s.c_str());
 }
 
@@ -329,7 +379,7 @@ static void ActivateTab(Frame* f, int i)
     if (i < 0 || i >= (int)f->tabs.size()) return;
     if (i == f->active) return;
     f->active = i;
-    Browse(f->hwnd, f->tabs[i].pidl);
+    Browse(f, f->tabs[i].pidl);
     Repaint(f);
 }
 
@@ -379,9 +429,7 @@ static void ToggleBookmark(Frame* f)
 
 static HWND OtherFrame(HWND not_this)
 {
-    std::lock_guard<std::mutex> lk(g_mx);
-    if (g_lastActive && g_lastActive != not_this && std::find(g_frames.begin(), g_frames.end(), g_lastActive) != g_frames.end() && IsWindowVisible(g_lastActive)) return g_lastActive;
-    for (auto it = g_frames.rbegin(); it != g_frames.rend(); ++it) if (*it != not_this && IsWindowVisible(*it)) return *it;
+    for (HWND h : AllFrames()) if (h != not_this && IsWindowVisible(h)) return h;   // cửa sổ dùng gần nhất (trên cùng)
     return nullptr;
 }
 
@@ -389,9 +437,17 @@ static HWND OtherFrame(HWND not_this)
 static void SendTabTo(Frame* f, int i, HWND target, int index)
 {
     if (i < 0 || i >= (int)f->tabs.size() || !target) return;
-    PIDLIST_ABSOLUTE copy = ILClone(f->tabs[i].pidl);
-    AllowSetForegroundWindow(ASFW_ANY);
-    PostMessageW(target, WM_MX_ADDTAB, (WPARAM)copy, MAKELPARAM(index == -2 ? 3 : 1, index >= 0 ? index + 1 : 0));
+    // gửi dữ liệu thư mục (không gửi con trỏ) để chạy được cả khi cửa sổ kia ở tiến trình explorer.exe khác
+    UINT sz = ILGetSize(f->tabs[i].pidl);
+    std::vector<BYTE> buf(8 + sz);
+    int flags = index == -2 ? 3 : 1;
+    memcpy(&buf[0], &flags, 4); memcpy(&buf[4], &index, 4); memcpy(&buf[8], f->tabs[i].pidl, sz);
+    COPYDATASTRUCT cd = { COPY_ADDTAB, (DWORD)buf.size(), buf.data() };
+    DWORD pid = 0; GetWindowThreadProcessId(target, &pid);
+    AllowSetForegroundWindow(pid);
+    DWORD_PTR res = 0;
+    if (!SendMessageTimeoutW(target, WM_COPYDATA, (WPARAM)f->hwnd, (LPARAM)&cd, SMTO_ABORTIFHUNG, 3000, &res) || res != 1)
+    { Log(L"SendTabTo failed"); return; }
     if (f->tabs.size() == 1) PostMessageW(f->hwnd, WM_CLOSE, 0, 0);
     else RemoveTab(f, i, false);
 }
@@ -401,10 +457,12 @@ static void TearTab(Frame* f, int i, POINT pt)
 {
     if (i < 0 || i >= (int)f->tabs.size() || f->tabs.size() < 2) return;
     PIDLIST_ABSOLUTE copy = ILClone(f->tabs[i].pidl);
-    g_noMergeUntil = GetTickCount() + 5000;
-    g_tearPos = pt; g_tearUntil = GetTickCount() + 5000;
+    // cửa sổ sắp mở ra (có thể ở tiến trình khác) đọc mấy giá trị này: không tự gộp, đặt vào chỗ thả chuột
+    SetPropW(f->hwnd, L"MxNoMerge", (HANDLE)(INT_PTR)(GetTickCount() + 6000));
+    SetPropW(f->hwnd, L"MxTearX", (HANDLE)(INT_PTR)pt.x);
+    SetPropW(f->hwnd, L"MxTearY", (HANDLE)(INT_PTR)pt.y);
     RemoveTab(f, i, false);
-    if (!Browse(f->hwnd, copy, SBSP_NEWBROWSER | SBSP_ABSOLUTE)) Log(L"tear: BrowseObject(new) failed");
+    if (!Browse(f, copy, SBSP_NEWBROWSER | SBSP_ABSOLUTE)) Log(L"tear: BrowseObject(new) failed");
     ILFree(copy);
 }
 
@@ -713,7 +771,7 @@ static void OpenBookmark(Frame* f, int i, bool newTab)
     PIDLIST_ABSOLUTE p = ParsePath(path);
     if (!p) { MessageBoxW(f->hwnd, (L"Không tìm thấy thư mục:\n" + path).c_str(), L"MExplorer", MB_ICONWARNING); return; }
     if (newTab) AddTab(f, p, true);
-    else { Browse(f->hwnd, p); ILFree(p); }
+    else { Browse(f, p); ILFree(p); }
 }
 
 static void ShowMarkMenu(Frame* f, int i, POINT scr)
@@ -1108,7 +1166,7 @@ static void Detach(HWND frame);
 
 static void Sync(Frame* f)
 {
-    PIDLIST_ABSOLUTE cur = CurrentPidl(f->hwnd);
+    PIDLIST_ABSOLUTE cur = CurrentPidl(f);
     if (!cur) return;
     if (!f->synced)
     {
@@ -1129,11 +1187,10 @@ static void Sync(Frame* f)
             ShowWindow(f->hwnd, SW_SHOW);
         }
         // cửa sổ vừa tách ra từ 1 tab → đặt vào chỗ thả chuột
-        if (g_tearPos.x != -1 && GetTickCount() < g_tearUntil)
+        if (f->tearPos.x != -1)
         {
-            RECT r; GetWindowRect(f->hwnd, &r);
-            SetWindowPos(f->hwnd, nullptr, g_tearPos.x - Scale(f->hwnd, 140), g_tearPos.y - Scale(f->hwnd, 16), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-            g_tearPos = { -1, -1 };
+            SetWindowPos(f->hwnd, nullptr, f->tearPos.x - Scale(f->hwnd, 140), f->tearPos.y - Scale(f->hwnd, 16), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            f->tearPos = { -1, -1 };
         }
         Repaint(f);
         DumpState(f, L"attached");
@@ -1155,16 +1212,21 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     Frame* f = State(h);
     if (f)
     {
-        if (m == WM_MX_ADDTAB)
+        if (m == WM_COPYDATA && l && ((COPYDATASTRUCT*)l)->dwData == COPY_ADDTAB)
         {
-            int flags = LOWORD(l), idx = (int)HIWORD(l) - 1;
+            auto* cd = (COPYDATASTRUCT*)l;
+            if (cd->cbData < 8 + sizeof(USHORT)) return 0;
+            int flags, idx; memcpy(&flags, cd->lpData, 4); memcpy(&idx, (BYTE*)cd->lpData + 4, 4);
+            UINT sz = cd->cbData - 8;
+            auto pidl = (PIDLIST_ABSOLUTE)CoTaskMemAlloc(sz);
+            memcpy(pidl, (BYTE*)cd->lpData + 8, sz);
             if (flags & 2) idx = f->dropHint;
             f->dropHint = -1;
-            AddTab(f, (PIDLIST_ABSOLUTE)w, (flags & 1) != 0, idx);
+            AddTab(f, pidl, (flags & 1) != 0, idx);
             if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
             DumpState(f, L"addtab");
-            return 0;
+            return 1;
         }
         if (m == WM_MX_DROPHINT)
         {
@@ -1226,7 +1288,6 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_ACTIVATE:
     {
         LRESULT r = Def(m, w, l);
-        if (LOWORD(w) != WA_INACTIVE) { std::lock_guard<std::mutex> lk(g_mx); g_lastActive = h; }
         if (f && f->bar) RedrawWindow(f->bar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
         return r;
     }
@@ -1246,15 +1307,10 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (f)
         {
             for (auto& t : f->tabs) FreeTab(t);
+            if (f->sb) f->sb->Release();
             delete f;
         }
-        RemovePropW(h, K_STATE); RemovePropW(h, L"MxCapH");
-        RemovePropW(h, K_FRAME);
-        {
-            std::lock_guard<std::mutex> lk(g_mx);
-            g_frames.erase(std::remove(g_frames.begin(), g_frames.end(), h), g_frames.end());
-            if (g_lastActive == h) g_lastActive = g_frames.empty() ? nullptr : g_frames.back();
-        }
+        for (auto k : { K_STATE, L"MxCapH", K_FRAME, L"MxNoMerge", L"MxTearX", L"MxTearY" }) RemovePropW(h, k);
         return r;
     }
     }
@@ -1279,13 +1335,21 @@ static void Attach(HWND frame)
     if (!t_kbd) t_kbd = SetWindowsHookExW(WH_GETMESSAGE, KeyProc, nullptr, GetCurrentThreadId());
 
     auto* f = new Frame(); f->hwnd = frame;
+    bool others = false, tearing = false;
+    for (HWND o : AllFrames())
     {
-        std::lock_guard<std::mutex> lk(g_mx);
-        bool others = false;
-        for (HWND o : g_frames) if (IsWindow(o) && IsWindowVisible(o)) others = true;
-        f->merging = others && RegDword(L"AutoMerge", 1) != 0 && GetTickCount() >= g_noMergeUntil;
-        g_frames.push_back(frame);
+        if (o == frame || !IsWindowVisible(o)) continue;
+        others = true;
+        DWORD until = (DWORD)(INT_PTR)GetPropW(o, L"MxNoMerge");
+        if (until && GetTickCount() < until)
+        {
+            // cửa sổ này mở ra do tách tab từ cửa sổ o
+            tearing = true;
+            f->tearPos = { (int)(INT_PTR)GetPropW(o, L"MxTearX"), (int)(INT_PTR)GetPropW(o, L"MxTearY") };
+            RemovePropW(o, L"MxNoMerge");
+        }
     }
+    f->merging = others && !tearing && RegDword(L"AutoMerge", 1) != 0;
     SetPropW(frame, K_STATE, f);
     if (f->merging) ShowWindow(frame, SW_HIDE);   // sắp gộp vào cửa sổ khác → giấu đi cho khỏi nháy
 
@@ -1317,13 +1381,9 @@ static void Detach(HWND frame)
     if (f->bar) DestroyWindow(f->bar);
     Unhook(frame, K_FRAME, FrameProc);
     for (auto& t : f->tabs) FreeTab(t);
+    if (f->sb) f->sb->Release();
     delete f;
-    RemovePropW(frame, K_STATE); RemovePropW(frame, L"MxCapH");
-    {
-        std::lock_guard<std::mutex> lk(g_mx);
-        g_frames.erase(std::remove(g_frames.begin(), g_frames.end(), frame), g_frames.end());
-        if (g_lastActive == frame) g_lastActive = nullptr;
-    }
+    for (auto k : { K_STATE, L"MxCapH", L"MxNoMerge", L"MxTearX", L"MxTearY" }) RemovePropW(frame, k);
     Relayout(frame);
     RedrawWindow(frame, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
     Log(L"detach %p", frame);
@@ -1399,7 +1459,6 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID)
         g_inst = h;
         DisableThreadLibraryCalls(h);
         WM_MX_CMD = RegisterWindowMessageW(L"MExplorer.Cmd");
-        WM_MX_ADDTAB = RegisterWindowMessageW(L"MExplorer.AddTab");
         WM_MX_DROPHINT = RegisterWindowMessageW(L"MExplorer.DropHint");
         WM_MX_RELOAD = RegisterWindowMessageW(L"MExplorer.Reload");
         WM_MX_DETACH = RegisterWindowMessageW(L"MExplorer.Detach");
