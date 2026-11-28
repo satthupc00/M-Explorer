@@ -5,7 +5,6 @@
 #define UNICODE
 #endif
 #include <windows.h>
-#include <commctrl.h>
 #include <dwmapi.h>
 #include <stdio.h>
 #include <set>
@@ -13,9 +12,25 @@
 static HINSTANCE g_inst;
 static const wchar_t* BAR_CLASS = L"MExplorerBar";
 static const int BAR_H = 64;            // 34 tab + 30 bookmark (px ở 100%)
-static const UINT_PTR SUB_FRAME = 0x4D58, SUB_CHILD = 0x4D59;
+static const wchar_t* K_FRAME = L"MxFrameProc"; static const wchar_t* K_CHILD = L"MxChildProc";
 static thread_local bool t_init = false;
 static thread_local bool t_relayout = false;
+
+// Tự "móc" thủ tục cửa sổ (không dùng comctl32 để DLL nạp được ở mọi nơi)
+static WNDPROC OldProc(HWND h, const wchar_t* key) { return (WNDPROC)GetPropW(h, key); }
+static bool Hook(HWND h, const wchar_t* key, WNDPROC proc)
+{
+    if (GetPropW(h, key)) return false;
+    WNDPROC old = (WNDPROC)SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)proc);
+    SetPropW(h, key, (HANDLE)old);
+    return true;
+}
+static void Unhook(HWND h, const wchar_t* key)
+{
+    WNDPROC old = OldProc(h, key);
+    if (old) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)old);
+    RemovePropW(h, key);
+}
 
 static void Log(const wchar_t* fmt, ...)
 {
@@ -106,7 +121,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 // ---------------------------------------------------------------- đẩy giao diện Explorer xuống dưới thanh
 
-static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR)
+static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_WINDOWPOSCHANGING)
     {
@@ -122,8 +137,9 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR i
             if (y + p->cy > pc.bottom) p->cy = pc.bottom - y > 0 ? pc.bottom - y : 0;
         }
     }
-    else if (m == WM_NCDESTROY) RemoveWindowSubclass(h, ChildProc, id);
-    return DefSubclassProc(h, m, w, l);
+    WNDPROC old = OldProc(h, K_CHILD);
+    if (m == WM_NCDESTROY) Unhook(h, K_CHILD);
+    return CallWindowProcW(old ? old : DefWindowProcW, h, m, w, l);
 }
 
 static void HookChildren(HWND frame)
@@ -132,10 +148,8 @@ static void HookChildren(HWND frame)
     for (HWND c = GetWindow(frame, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
     {
         if (c == bar) continue;
-        DWORD_PTR d;
-        if (!GetWindowSubclass(c, ChildProc, SUB_CHILD, &d))
+        if (Hook(c, K_CHILD, ChildProc))
         {
-            SetWindowSubclass(c, ChildProc, SUB_CHILD, 0);
             wchar_t cls[64]; GetClassNameW(c, cls, 64);
             Log(L"  hook child %ls", cls);
         }
@@ -151,8 +165,10 @@ static void Relayout(HWND frame)
     t_relayout = false;
 }
 
-static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR)
+static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    WNDPROC old = OldProc(h, K_FRAME);
+    auto Def = [&](UINT mm, WPARAM ww, LPARAM ll) { return CallWindowProcW(old ? old : DefWindowProcW, h, mm, ww, ll); };
     switch (m)
     {
     case WM_NCCALCSIZE:
@@ -161,14 +177,14 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR i
             // bỏ thanh tiêu đề: giữ viền trái / phải / dưới, phần trên do thanh MExplorer đảm nhận
             auto* p = (NCCALCSIZE_PARAMS*)l;
             int top = p->rgrc[0].top;
-            LRESULT r = DefSubclassProc(h, m, w, l);
+            LRESULT r = Def(m, w, l);
             p->rgrc[0].top = top + (IsZoomed(h) ? GetSystemMetricsForDpi(SM_CYFRAME, GetDpiForWindow(h)) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, GetDpiForWindow(h)) : 0);
             return r;
         }
         break;
     case WM_NCHITTEST:
     {
-        LRESULT r = DefSubclassProc(h, m, w, l);
+        LRESULT r = Def(m, w, l);
         POINT p = { (short)LOWORD(l), (short)HIWORD(l) }; ScreenToClient(h, &p);
         if (!IsZoomed(h) && p.y >= 0 && p.y < Scale(h, 5)) return HTTOP;
         if (p.y >= 0 && p.y < Scale(h, 34) && (r == HTCLIENT || r == HTNOWHERE)) return HTCAPTION;
@@ -176,7 +192,7 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR i
     }
     case WM_SIZE:
     {
-        LRESULT r = DefSubclassProc(h, m, w, l);
+        LRESULT r = Def(m, w, l);
         HWND bar = (HWND)GetPropW(h, L"MxBar");
         if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, LOWORD(l), Scale(h, BAR_H), SWP_NOACTIVATE);
         return r;
@@ -186,10 +202,10 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR i
         break;
     case WM_NCDESTROY:
         RemovePropW(h, L"MxBar");
-        RemoveWindowSubclass(h, FrameProc, id);
-        break;
+        Unhook(h, K_FRAME);
+        return CallWindowProcW(old ? old : DefWindowProcW, h, m, w, l);
     }
-    return DefSubclassProc(h, m, w, l);
+    return Def(m, w, l);
 }
 
 static void DumpChildren(HWND frame, const wchar_t* label)
@@ -216,7 +232,7 @@ static void Attach(HWND frame)
     RECT rc; GetClientRect(frame, &rc);
     HWND bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, Scale(frame, BAR_H), frame, nullptr, g_inst, nullptr);
     SetPropW(frame, L"MxBar", bar);
-    SetWindowSubclass(frame, FrameProc, SUB_FRAME, 0);
+    Hook(frame, K_FRAME, FrameProc);
     HookChildren(frame);
     SetWindowPos(frame, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     Relayout(frame);
