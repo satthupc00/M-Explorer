@@ -1,21 +1,112 @@
-// MExplorer v2 — phần chạy bên trong cửa sổ Explorer (bản thử nghiệm lõi).
-// Gắn 1 thanh (tab + bookmark) vào đầu cửa sổ Explorer, bỏ thanh tiêu đề mặc định,
-// đẩy toàn bộ giao diện Explorer gốc xuống dưới thanh đó.
+// MExplorer v2 — add-on chạy bên trong cửa sổ Explorer gốc của Windows 10.
+// Thêm hàng tab (ngay chỗ thanh tiêu đề, kiểu Clover) + thanh bookmark; phần còn lại là Explorer gốc.
+// App MExplorer.exe nạp DLL này vào từng luồng cửa sổ Explorer bằng SetWindowsHookEx(WH_GETMESSAGE).
 #ifndef UNICODE
 #define UNICODE
 #endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#define NOMINMAX
 #include <windows.h>
-#include <dwmapi.h>
+#include <windowsx.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <shellapi.h>
 #include <uxtheme.h>
-#include <stdio.h>
-#include <set>
+#include <dwmapi.h>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <mutex>
+#include <cstdio>
+#include <cwchar>
+using std::min;
+using std::max;
+#include <gdiplus.h>
+
+#define MX_VERSION L"2.0.0"
+
+// ======================================================================= chung
 
 static HINSTANCE g_inst;
 static const wchar_t* BAR_CLASS = L"MExplorerBar";
-static const int MARK_H = 30;           // hàng bookmark (px ở 100%); hàng tab nằm đúng chỗ thanh tiêu đề
-static const wchar_t* K_FRAME = L"MxFrameProc"; static const wchar_t* K_CHILD = L"MxChildProc";
+static const wchar_t* INPUT_CLASS = L"MExplorerInput";
+static const wchar_t* K_FRAME = L"MxFrameProc";
+static const wchar_t* K_CHILD = L"MxChildProc";
+static const wchar_t* K_STATE = L"MxState";
+static const int MARK_H = 30;            // hàng bookmark (px ở 100%)
+static const UINT WM_MX_SYNC = WM_APP + 0x4D1;
+static UINT WM_MX_CMD, WM_MX_ADDTAB, WM_MX_DROPHINT, WM_MX_RELOAD, WM_MX_DETACH;
 static thread_local bool t_init = false;
-static thread_local bool t_relayout = false;
+static thread_local HHOOK t_kbd = nullptr;
+static ULONG_PTR g_gdipToken = 0;
+
+static std::mutex g_mx;                  // bảo vệ g_frames, g_bookmarks
+static std::vector<HWND> g_frames;
+static HWND g_lastActive = nullptr;
+static DWORD g_noMergeUntil = 0;         // cửa sổ mở ra do tách tab: không tự gộp lại
+static POINT g_tearPos = { -1, -1 };
+static DWORD g_tearUntil = 0;
+
+struct Bookmark { std::wstring name, path; HICON icon = nullptr; };
+static std::vector<Bookmark> g_bookmarks;
+static FILETIME g_bmTime = {};
+
+static std::wstring DataDir()
+{
+    wchar_t p[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"APPDATA", p, MAX_PATH);
+    if (!n || n > MAX_PATH - 40) return L"";
+    std::wstring d = std::wstring(p) + L"\\MExplorer";
+    CreateDirectoryW(d.c_str(), nullptr);
+    return d;
+}
+
+static void Log(const wchar_t* fmt, ...)
+{
+    static std::mutex lm;
+    std::lock_guard<std::mutex> lk(lm);
+    std::wstring path = DataDir();
+    if (path.empty()) return;
+    path += L"\\hook.log";
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 512 * 1024) DeleteFileW(path.c_str());
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"a, ccs=UTF-8") != 0 || !f) return;
+    SYSTEMTIME st; GetLocalTime(&st);
+    fwprintf(f, L"%02d:%02d:%02d.%03d [%lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentThreadId());
+    va_list a; va_start(a, fmt); vfwprintf(f, fmt, a); va_end(a);
+    fputwc(L'\n', f);
+    fclose(f);
+}
+
+static DWORD RegDword(const wchar_t* name, DWORD def)
+{
+    DWORD v = 0, sz = sizeof(v);
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\MExplorer", name, RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS ? v : def;
+}
+
+static std::wstring RegStr(const wchar_t* name)
+{
+    wchar_t buf[1024]; DWORD sz = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\MExplorer", name, RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return L"";
+    return buf;
+}
+
+static bool IsDark()
+{
+    DWORD v = 1, sz = sizeof(v);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &sz);
+    return v == 0;
+}
+
+static int Scale(HWND h, int v) { UINT dpi = GetDpiForWindow(h); return MulDiv(v, dpi ? dpi : 96, 96); }
+
+static bool IsClass(HWND h, const wchar_t* cls)
+{
+    wchar_t b[64]; GetClassNameW(h, b, 64); return wcscmp(b, cls) == 0;
+}
 
 // Tự "móc" thủ tục cửa sổ (không dùng comctl32 để DLL nạp được ở mọi nơi)
 static WNDPROC OldProc(HWND h, const wchar_t* key) { return (WNDPROC)GetPropW(h, key); }
@@ -26,45 +117,693 @@ static bool Hook(HWND h, const wchar_t* key, WNDPROC proc)
     SetPropW(h, key, (HANDLE)old);
     return true;
 }
-static void Unhook(HWND h, const wchar_t* key)
+static void Unhook(HWND h, const wchar_t* key, WNDPROC mine)
 {
     WNDPROC old = OldProc(h, key);
-    if (old) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)old);
+    if (old && (WNDPROC)GetWindowLongPtrW(h, GWLP_WNDPROC) == mine) SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)old);
     RemovePropW(h, key);
 }
 
-static void Log(const wchar_t* fmt, ...)
+static void LaunchHost(const wchar_t* args)
 {
-    wchar_t path[MAX_PATH];
-    DWORD n = GetEnvironmentVariableW(L"APPDATA", path, MAX_PATH);
-    if (!n || n > MAX_PATH - 40) return;
-    wcscat_s(path, L"\\MExplorer");
-    CreateDirectoryW(path, nullptr);
-    wcscat_s(path, L"\\hook.log");
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, path, L"a, ccs=UTF-8") != 0 || !f) return;
-    SYSTEMTIME st; GetLocalTime(&st);
-    fwprintf(f, L"%02d:%02d:%02d.%03d [%lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentThreadId());
-    va_list a; va_start(a, fmt); vfwprintf(f, fmt, a); va_end(a);
-    fputwc(L'\n', f);
-    fclose(f);
+    std::wstring host = RegStr(L"HostPath");
+    if (host.empty()) { Log(L"no HostPath"); return; }
+    ShellExecuteW(nullptr, L"open", host.c_str(), args, nullptr, SW_SHOWNORMAL);
 }
 
-static int Scale(HWND h, int v) { UINT dpi = GetDpiForWindow(h); return MulDiv(v, dpi ? dpi : 96, 96); }
+// ======================================================================= shell: vị trí hiện tại, chuyển thư mục
 
-// Chiều cao vùng tiêu đề Explorer tự vẽ (lấy từ vị trí hàng ribbon lúc chưa bị đẩy xuống)
+static IShellBrowser* Browser(HWND frame) { return (IShellBrowser*)SendMessageW(frame, WM_USER + 7, 0, 0); }
+
+static PIDLIST_ABSOLUTE CurrentPidl(HWND frame)
+{
+    IShellBrowser* sb = Browser(frame);
+    if (!sb) return nullptr;
+    IShellView* sv = nullptr;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(sb->QueryActiveShellView(&sv)) && sv)
+    {
+        IFolderView* fv = nullptr;
+        if (SUCCEEDED(sv->QueryInterface(IID_IFolderView, (void**)&fv)) && fv)
+        {
+            IPersistFolder2* pf = nullptr;
+            if (SUCCEEDED(fv->GetFolder(IID_IPersistFolder2, (void**)&pf)) && pf)
+            {
+                pf->GetCurFolder(&pidl);
+                pf->Release();
+            }
+            fv->Release();
+        }
+        sv->Release();
+    }
+    return pidl;
+}
+
+static bool Browse(HWND frame, PCIDLIST_ABSOLUTE pidl, UINT flags = SBSP_SAMEBROWSER | SBSP_ABSOLUTE)
+{
+    IShellBrowser* sb = Browser(frame);
+    return sb && pidl && SUCCEEDED(sb->BrowseObject(pidl, flags));
+}
+
+static std::wstring PidlName(PCIDLIST_ABSOLUTE pidl, SIGDN kind)
+{
+    PWSTR s = nullptr;
+    if (!pidl || FAILED(SHGetNameFromIDList(pidl, kind, &s)) || !s) return L"";
+    std::wstring r = s; CoTaskMemFree(s); return r;
+}
+
+static HICON PidlIcon(PCIDLIST_ABSOLUTE pidl)
+{
+    SHFILEINFOW fi = {};
+    if (pidl && SHGetFileInfoW((LPCWSTR)pidl, 0, &fi, sizeof(fi), SHGFI_PIDL | SHGFI_ICON | SHGFI_SMALLICON)) return fi.hIcon;
+    return nullptr;
+}
+
+static HICON FolderIcon()
+{
+    static HICON ic = nullptr;
+    if (!ic) { SHSTOCKICONINFO si = { sizeof(si) }; if (SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_SMALLICON, &si))) ic = si.hIcon; }
+    return ic;
+}
+
+static PIDLIST_ABSOLUTE ThisPC() { PIDLIST_ABSOLUTE p = nullptr; SHGetKnownFolderIDList(FOLDERID_ComputerFolder, 0, nullptr, &p); return p; }
+
+static PIDLIST_ABSOLUTE ParsePath(const std::wstring& path)
+{
+    PIDLIST_ABSOLUTE p = nullptr;
+    SHParseDisplayName(path.c_str(), nullptr, &p, 0, nullptr);
+    return p;
+}
+
+// ======================================================================= bookmark (dùng chung mọi cửa sổ)
+
+static std::wstring BookmarkFile() { return DataDir() + L"\\bookmarks.txt"; }
+
+static std::wstring FromUtf8(const std::string& s)
+{
+    if (s.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, 0); MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n); return w;
+}
+static std::string ToUtf8(const std::wstring& w)
+{
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, 0); WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr); return s;
+}
+
+static HICON PathIcon(const std::wstring& path)
+{
+    SHFILEINFOW fi = {};
+    if (SHGetFileInfoW(path.c_str(), 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_SMALLICON)) return fi.hIcon;
+    return nullptr;
+}
+
+// đọc lại file nếu đã đổi (gọi khi giữ g_mx)
+static void LoadBookmarksLocked(bool force)
+{
+    std::wstring file = BookmarkFile();
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    bool exists = GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &fa) != 0;
+    if (!force && exists && CompareFileTime(&fa.ftLastWriteTime, &g_bmTime) == 0) return;
+    if (!force && !exists && g_bmTime.dwLowDateTime == 0 && g_bmTime.dwHighDateTime == 0) return;
+    for (auto& b : g_bookmarks) if (b.icon) DestroyIcon(b.icon);
+    g_bookmarks.clear();
+    g_bmTime = exists ? fa.ftLastWriteTime : FILETIME{};
+    if (!exists) return;
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, file.c_str(), L"rb") != 0 || !f) return;
+    std::string all; char buf[4096]; size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, n);
+    fclose(f);
+    if (all.size() >= 3 && (unsigned char)all[0] == 0xEF) all = all.substr(3);
+    size_t pos = 0;
+    while (pos < all.size())
+    {
+        size_t e = all.find('\n', pos); if (e == std::string::npos) e = all.size();
+        std::string line = all.substr(pos, e - pos); pos = e + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t t = line.find('\t');
+        if (t == std::string::npos) continue;
+        Bookmark b; b.name = FromUtf8(line.substr(0, t)); b.path = FromUtf8(line.substr(t + 1));
+        if (b.path.empty()) continue;
+        b.icon = PathIcon(b.path);
+        g_bookmarks.push_back(b);
+    }
+}
+
+static void SaveBookmarksLocked()
+{
+    std::wstring file = BookmarkFile(), tmp = file + L".tmp";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) return;
+    for (auto& b : g_bookmarks) { std::string l = ToUtf8(b.name) + "\t" + ToUtf8(b.path) + "\r\n"; fwrite(l.data(), 1, l.size(), f); }
+    fclose(f);
+    MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING);
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &fa)) g_bmTime = fa.ftLastWriteTime;
+}
+
+static void BroadcastReload()
+{
+    std::vector<HWND> fr;
+    { std::lock_guard<std::mutex> lk(g_mx); fr = g_frames; }
+    for (HWND h : fr) PostMessageW(h, WM_MX_RELOAD, 0, 0);
+}
+
+// ======================================================================= trạng thái mỗi cửa sổ
+
+struct Tab { PIDLIST_ABSOLUTE pidl = nullptr; std::wstring title; HICON icon = nullptr; };
+
+enum Hit { H_NONE, H_LOGO, H_TAB, H_TABX, H_NEW, H_MIN, H_MAX, H_CLOSE, H_MARK, H_MORE, H_MARKBAR, H_EMPTY };
+
+struct Frame
+{
+    HWND hwnd = nullptr, bar = nullptr;
+    std::vector<Tab> tabs;
+    int active = 0;
+    bool merging = false, synced = false;
+    // vị trí đã tính khi vẽ
+    std::vector<RECT> tabRc, markRc;
+    RECT logoRc{}, newRc{}, minRc{}, maxRc{}, closeRc{}, moreRc{};
+    int markVisible = 0;
+    // chuột
+    Hit hover = H_NONE; int hoverIdx = -1; Hit press = H_NONE; int pressIdx = -1;
+    bool tracking = false;
+    // kéo tab / bookmark
+    bool dragging = false, torn = false, dragMark = false; int dragIdx = -1; POINT dragStart{}; int dragDx = 0; int dragX = 0;
+    HWND hintTarget = nullptr;
+    int dropHint = -1;   // chỗ chèn khi tab từ cửa sổ khác rê vào
+    bool pulse = false;
+};
+
+static Frame* State(HWND frame) { return (Frame*)GetPropW(frame, K_STATE); }
 static int CapH(HWND frame) { int v = (int)(INT_PTR)GetPropW(frame, L"MxCapH"); return v > 0 ? v : Scale(frame, 31); }
 static int BarH(HWND frame) { return CapH(frame) + Scale(frame, MARK_H); }
 
-static bool IsClass(HWND h, const wchar_t* cls)
+static void Repaint(Frame* f) { if (f && f->bar) InvalidateRect(f->bar, nullptr, FALSE); }
+
+static void FreeTab(Tab& t) { if (t.pidl) ILFree(t.pidl); if (t.icon) DestroyIcon(t.icon); t.pidl = nullptr; t.icon = nullptr; }
+
+static void SetTabPidl(Tab& t, PIDLIST_ABSOLUTE pidl)   // nhận quyền sở hữu pidl
 {
-    wchar_t b[64]; GetClassNameW(h, b, 64); return wcscmp(b, cls) == 0;
+    if (t.pidl) ILFree(t.pidl);
+    if (t.icon) DestroyIcon(t.icon);
+    t.pidl = pidl;
+    t.title = PidlName(pidl, SIGDN_NORMALDISPLAY);
+    t.icon = PidlIcon(pidl);
 }
 
-// ---------------------------------------------------------------- thanh tab + bookmark
+static void DumpState(Frame* f, const wchar_t* why)
+{
+    std::wstring s;
+    for (size_t i = 0; i < f->tabs.size(); i++) { if (i) s += L" | "; s += f->tabs[i].title; if ((int)i == f->active) s += L"*"; }
+    size_t nf, nb; { std::lock_guard<std::mutex> lk(g_mx); nf = g_frames.size(); nb = g_bookmarks.size(); }
+    Log(L"STATE %ls frame=%p frames=%zu marks=%zu tabs=[%ls]", why, f->hwnd, nf, nb, s.c_str());
+}
+
+// ======================================================================= thao tác tab
+
+static void ActivateTab(Frame* f, int i)
+{
+    if (i < 0 || i >= (int)f->tabs.size()) return;
+    if (i == f->active) return;
+    f->active = i;
+    Browse(f->hwnd, f->tabs[i].pidl);
+    Repaint(f);
+}
+
+static void AddTab(Frame* f, PIDLIST_ABSOLUTE pidl, bool activate, int index = -1)   // nhận quyền sở hữu pidl
+{
+    if (!pidl) pidl = ThisPC();
+    Tab t; SetTabPidl(t, pidl);
+    if (index < 0 || index > (int)f->tabs.size()) index = (int)f->tabs.size();
+    f->tabs.insert(f->tabs.begin() + index, t);
+    if (index <= f->active && f->tabs.size() > 1 && !activate) f->active++;
+    if (activate) { f->active = -1; ActivateTab(f, index); }
+    Repaint(f);
+}
+
+static void RemoveTab(Frame* f, int i, bool closeWindowIfEmpty)
+{
+    if (i < 0 || i >= (int)f->tabs.size()) return;
+    if (f->tabs.size() == 1)
+    {
+        if (closeWindowIfEmpty) PostMessageW(f->hwnd, WM_CLOSE, 0, 0);
+        return;
+    }
+    bool wasActive = i == f->active;
+    FreeTab(f->tabs[i]);
+    f->tabs.erase(f->tabs.begin() + i);
+    if (wasActive) { int n = min(i, (int)f->tabs.size() - 1); f->active = -1; ActivateTab(f, n); }
+    else if (i < f->active) f->active--;
+    Repaint(f);
+}
+
+static void ToggleBookmark(Frame* f)
+{
+    if (f->tabs.empty()) return;
+    auto& t = f->tabs[f->active];
+    std::wstring path = PidlName(t.pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+    if (path.empty()) return;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        LoadBookmarksLocked(false);
+        auto it = std::find_if(g_bookmarks.begin(), g_bookmarks.end(), [&](const Bookmark& b) { return _wcsicmp(b.path.c_str(), path.c_str()) == 0; });
+        if (it != g_bookmarks.end()) { if (it->icon) DestroyIcon(it->icon); g_bookmarks.erase(it); }
+        else { Bookmark b; b.name = t.title; b.path = path; b.icon = PathIcon(path); g_bookmarks.push_back(b); }
+        SaveBookmarksLocked();
+    }
+    BroadcastReload();
+}
+
+static HWND OtherFrame(HWND not_this)
+{
+    std::lock_guard<std::mutex> lk(g_mx);
+    if (g_lastActive && g_lastActive != not_this && std::find(g_frames.begin(), g_frames.end(), g_lastActive) != g_frames.end() && IsWindowVisible(g_lastActive)) return g_lastActive;
+    for (auto it = g_frames.rbegin(); it != g_frames.rend(); ++it) if (*it != not_this && IsWindowVisible(*it)) return *it;
+    return nullptr;
+}
+
+// chuyển tab i của f sang cửa sổ target (vị trí index, -2 = theo chỗ đang rê)
+static void SendTabTo(Frame* f, int i, HWND target, int index)
+{
+    if (i < 0 || i >= (int)f->tabs.size() || !target) return;
+    PIDLIST_ABSOLUTE copy = ILClone(f->tabs[i].pidl);
+    AllowSetForegroundWindow(ASFW_ANY);
+    PostMessageW(target, WM_MX_ADDTAB, (WPARAM)copy, MAKELPARAM(index == -2 ? 3 : 1, index >= 0 ? index + 1 : 0));
+    if (f->tabs.size() == 1) PostMessageW(f->hwnd, WM_CLOSE, 0, 0);
+    else RemoveTab(f, i, false);
+}
+
+// tách tab i ra cửa sổ Explorer mới tại vị trí pt (màn hình)
+static void TearTab(Frame* f, int i, POINT pt)
+{
+    if (i < 0 || i >= (int)f->tabs.size() || f->tabs.size() < 2) return;
+    PIDLIST_ABSOLUTE copy = ILClone(f->tabs[i].pidl);
+    g_noMergeUntil = GetTickCount() + 5000;
+    g_tearPos = pt; g_tearUntil = GetTickCount() + 5000;
+    RemoveTab(f, i, false);
+    if (!Browse(f->hwnd, copy, SBSP_NEWBROWSER | SBSP_ABSOLUTE)) Log(L"tear: BrowseObject(new) failed");
+    ILFree(copy);
+}
+
+// ======================================================================= vẽ
+
+struct Palette
+{
+    COLORREF strip, tabOff, tabHover, tabOn, text, textDim, marks, markHover, line, btnHover, red, green;
+};
+static Palette Colors(bool active)
+{
+    Palette p;
+    if (IsDark())
+    {
+        p.strip = active ? RGB(0x1C, 0x1C, 0x1C) : RGB(0x26, 0x26, 0x26);
+        p.tabOff = RGB(0x2C, 0x2C, 0x2C); p.tabHover = RGB(0x36, 0x36, 0x36); p.tabOn = RGB(0x19, 0x19, 0x19);
+        p.text = RGB(0xF2, 0xF2, 0xF2); p.textDim = RGB(0xA0, 0xA0, 0xA0);
+        p.marks = RGB(0x19, 0x19, 0x19); p.markHover = RGB(0x33, 0x33, 0x33); p.line = RGB(0x2E, 0x2E, 0x2E);
+        p.btnHover = RGB(0x3A, 0x3A, 0x3A);
+    }
+    else
+    {
+        p.strip = active ? RGB(0xDE, 0xE1, 0xE6) : RGB(0xEC, 0xEE, 0xF1);
+        p.tabOff = RGB(0xCC, 0xD0, 0xD6); p.tabHover = RGB(0xEA, 0xEC, 0xEF); p.tabOn = RGB(0xFF, 0xFF, 0xFF);
+        p.text = RGB(0x1F, 0x1F, 0x1F); p.textDim = RGB(0x6B, 0x6B, 0x6B);
+        p.marks = RGB(0xFF, 0xFF, 0xFF); p.markHover = RGB(0xE5, 0xF3, 0xFF); p.line = RGB(0xE5, 0xE5, 0xE5);
+        p.btnHover = RGB(0xCF, 0xD2, 0xD7);
+    }
+    p.red = RGB(0xE8, 0x11, 0x23); p.green = RGB(0x1F, 0xA4, 0x63);
+    return p;
+}
+
+static Gdiplus::Color GC(COLORREF c, BYTE a = 255) { return Gdiplus::Color(a, GetRValue(c), GetGValue(c), GetBValue(c)); }
+
+static void FillTrap(Gdiplus::Graphics& g, const RECT& r, int slope, int rad, COLORREF c, COLORREF border = CLR_INVALID)
+{
+    Gdiplus::GraphicsPath p;
+    float x0 = (float)r.left, x1 = (float)r.right, y0 = (float)r.top, y1 = (float)r.bottom, s = (float)slope, R = (float)rad;
+    p.AddLine(x0, y1, x0 + s, y0 + R);
+    p.AddArc(x0 + s, y0, 2 * R, 2 * R, 180, 90);
+    p.AddLine(x0 + s + R, y0, x1 - s - R, y0);
+    p.AddArc(x1 - s - 2 * R, y0, 2 * R, 2 * R, 270, 90);
+    p.AddLine(x1 - s, y0 + R, x1, y1);
+    p.CloseFigure();
+    Gdiplus::SolidBrush b(GC(c));
+    g.FillPath(&b, &p);
+    if (border != CLR_INVALID) { Gdiplus::Pen pen(GC(border), 1.5f); g.DrawPath(&pen, &p); }
+}
+
+static HFONT UiFont(HWND h, int px, int weight = FW_NORMAL, const wchar_t* face = L"Segoe UI")
+{
+    return CreateFontW(-Scale(h, px), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
+}
+
+static void Layout(Frame* f, HWND h, const RECT& rc)
+{
+    HWND fr = f->hwnd;
+    int capH = CapH(fr), bw = Scale(h, 46), top = IsZoomed(fr) ? 0 : Scale(h, 1);
+    f->closeRc = { rc.right - bw, top, rc.right, capH };
+    f->maxRc = { rc.right - bw * 2, top, rc.right - bw, capH };
+    f->minRc = { rc.right - bw * 3, top, rc.right - bw * 2, capH };
+    int tabTop = max(Scale(h, 4), capH - Scale(h, 28));
+    f->logoRc = { Scale(h, 6), tabTop + Scale(h, 1), Scale(h, 38), capH - Scale(h, 2) };
+    int x0 = Scale(h, 44), avail = f->minRc.left - Scale(h, 44) - x0;
+    int n = max(1, (int)f->tabs.size());
+    int tw = min(Scale(h, 220), max(Scale(h, 56), (avail + (n - 1) * Scale(h, 8)) / n));
+    f->tabRc.clear();
+    for (int i = 0; i < (int)f->tabs.size(); i++)
+    {
+        int x = x0 + i * (tw - Scale(h, 8));
+        f->tabRc.push_back({ x, tabTop, x + tw, capH });
+    }
+    int nx = f->tabRc.empty() ? x0 : f->tabRc.back().right + Scale(h, 4);
+    int nb = Scale(h, 28);
+    f->newRc = { nx, tabTop + (capH - tabTop - nb) / 2, nx + nb, tabTop + (capH - tabTop - nb) / 2 + nb };
+    // bookmark
+    f->markRc.clear();
+    std::lock_guard<std::mutex> lk(g_mx);
+    HDC dc = GetDC(h);
+    HFONT font = UiFont(h, 12); HGDIOBJ old = SelectObject(dc, font);
+    int x = Scale(h, 6), y0 = capH + Scale(h, 3), y1 = capH + Scale(h, MARK_H) - Scale(h, 3);
+    int limit = rc.right - Scale(h, 34);
+    f->markVisible = 0;
+    for (auto& b : g_bookmarks)
+    {
+        SIZE sz; GetTextExtentPoint32W(dc, b.name.c_str(), (int)b.name.size(), &sz);
+        int w = Scale(h, 8) + Scale(h, 16) + Scale(h, 6) + min((int)sz.cx, Scale(h, 160)) + Scale(h, 8);
+        if (x + w > limit) break;
+        f->markRc.push_back({ x, y0, x + w, y1 });
+        x += w + Scale(h, 2);
+        f->markVisible++;
+    }
+    f->moreRc = f->markVisible < (int)g_bookmarks.size() ? RECT{ rc.right - Scale(h, 30), y0, rc.right - Scale(h, 6), y1 } : RECT{};
+    SelectObject(dc, old); DeleteObject(font); ReleaseDC(h, dc);
+}
+
+static void DrawGlyph(HDC dc, HWND h, const RECT& r, const wchar_t* ch, COLORREF c, int px)
+{
+    HFONT f = CreateFontW(-Scale(h, px), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe MDL2 Assets");
+    HGDIOBJ old = SelectObject(dc, f);
+    SetTextColor(dc, c);
+    RECT rr = r; DrawTextW(dc, ch, -1, &rr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    SelectObject(dc, old); DeleteObject(f);
+}
+
+static void Paint(Frame* f, HWND h, HDC dc, const RECT& rc)
+{
+    HWND fr = f->hwnd;
+    bool act = GetActiveWindow() == fr || GetForegroundWindow() == fr;
+    Palette p = Colors(act);
+    Layout(f, h, rc);
+    int capH = CapH(fr);
+    RECT strip = rc; strip.bottom = capH;
+    HBRUSH b = CreateSolidBrush(p.strip); FillRect(dc, &strip, b); DeleteObject(b);
+    RECT marks = rc; marks.top = capH;
+    b = CreateSolidBrush(p.marks); FillRect(dc, &marks, b); DeleteObject(b);
+    RECT ln = { rc.left, rc.bottom - 1, rc.right, rc.bottom };
+    b = CreateSolidBrush(p.line); FillRect(dc, &ln, b); DeleteObject(b);
+
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    SetBkMode(dc, TRANSPARENT);
+    HFONT font = UiFont(h, 12); HGDIOBJ oldFont = SelectObject(dc, font);
+    int slope = Scale(h, 8), rad = Scale(h, 5), is = Scale(h, 16);
+
+    // logo + chấm cập nhật
+    if (f->hover == H_LOGO) { HBRUSH hb = CreateSolidBrush(p.btnHover); FillRect(dc, &f->logoRc, hb); DeleteObject(hb); }
+    static HICON logo = nullptr;
+    if (!logo) { std::wstring host = RegStr(L"HostPath"); if (!host.empty()) ExtractIconExW(host.c_str(), 0, nullptr, &logo, 1); }
+    int ly = (f->logoRc.top + f->logoRc.bottom - is) / 2, lx = (f->logoRc.left + f->logoRc.right - is) / 2;
+    if (logo) DrawIconEx(dc, lx, ly, logo, is, is, 0, nullptr, DI_NORMAL);
+    std::wstring upd = RegStr(L"UpdateStatus");
+    if (upd == L"latest" || upd == L"available")
+    {
+        float d = (float)Scale(h, 6), cx = (float)(lx + is) - d / 2, cy = (float)ly;
+        if (upd == L"available" && f->pulse) { Gdiplus::SolidBrush halo(GC(p.green, 90)); g.FillEllipse(&halo, cx - d, cy - d, d * 2, d * 2); }
+        Gdiplus::SolidBrush gb(GC(p.green)); g.FillEllipse(&gb, cx - d / 2, cy - d / 2, d, d);
+    }
+
+    // tab: không chọn trước, tab đang chọn vẽ sau cùng (đè lên)
+    auto drawTab = [&](int i, int dx, bool lifted)
+    {
+        RECT r = f->tabRc[i]; OffsetRect(&r, dx, 0);
+        bool on = i == f->active;
+        COLORREF c = on ? p.tabOn : (f->hover == H_TAB && f->hoverIdx == i ? p.tabHover : p.tabOff);
+        FillTrap(g, r, slope, rad, c, lifted ? RGB(0xE5, 0x38, 0x3B) : CLR_INVALID);
+        Tab& t = f->tabs[i];
+        int ix = r.left + slope + Scale(h, 8), iy = r.top + (r.bottom - r.top - is) / 2;
+        DrawIconEx(dc, ix, iy, t.icon ? t.icon : FolderIcon(), is, is, 0, nullptr, DI_NORMAL);
+        RECT tr = { ix + is + Scale(h, 7), r.top, r.right - slope - Scale(h, 24), r.bottom };
+        SetTextColor(dc, on || act ? p.text : p.textDim);
+        DrawTextW(dc, t.title.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        if (on || ((f->hover == H_TAB || f->hover == H_TABX) && f->hoverIdx == i))
+        {
+            RECT xr = { r.right - slope - Scale(h, 22), r.top + (r.bottom - r.top - Scale(h, 18)) / 2, r.right - slope - Scale(h, 4), 0 };
+            xr.bottom = xr.top + Scale(h, 18);
+            if (f->hover == H_TABX && f->hoverIdx == i) { Gdiplus::SolidBrush hb(GC(p.btnHover)); g.FillEllipse(&hb, (float)xr.left, (float)xr.top, (float)(xr.right - xr.left), (float)(xr.bottom - xr.top)); }
+            Gdiplus::Pen pen(GC(p.textDim), (float)Scale(h, 1) * 1.2f);
+            float m = (float)Scale(h, 5);
+            g.DrawLine(&pen, xr.left + m, xr.top + m, xr.right - m, xr.bottom - m);
+            g.DrawLine(&pen, xr.right - m, xr.top + m, xr.left + m, xr.bottom - m);
+        }
+    };
+    for (int i = 0; i < (int)f->tabs.size(); i++) if (i != f->active && !(f->dragging && !f->dragMark && i == f->dragIdx)) drawTab(i, 0, false);
+    if (f->active >= 0 && f->active < (int)f->tabs.size() && !(f->dragging && !f->dragMark && f->active == f->dragIdx)) drawTab(f->active, 0, false);
+    if (f->dragging && !f->dragMark && !f->torn && f->dragIdx >= 0 && f->dragIdx < (int)f->tabs.size()) drawTab(f->dragIdx, f->dragDx, true);
+    // vạch chèn khi tab từ cửa sổ khác rê vào
+    if (f->dropHint >= 0)
+    {
+        int x = f->dropHint < (int)f->tabRc.size() ? f->tabRc[f->dropHint].left + slope / 2 : (f->tabRc.empty() ? Scale(h, 44) : f->tabRc.back().right - slope / 2);
+        RECT cr = { x - Scale(h, 1), f->logoRc.top, x + Scale(h, 2), capH };
+        HBRUSH rb = CreateSolidBrush(RGB(0xE5, 0x38, 0x3B)); FillRect(dc, &cr, rb); DeleteObject(rb);
+    }
+    // nút tab mới
+    if (f->hover == H_NEW) { Gdiplus::SolidBrush hb(GC(p.btnHover)); g.FillEllipse(&hb, (float)f->newRc.left, (float)f->newRc.top, (float)(f->newRc.right - f->newRc.left), (float)(f->newRc.bottom - f->newRc.top)); }
+    {
+        Gdiplus::Pen pen(GC(p.textDim), (float)Scale(h, 1) * 1.4f);
+        float cx = (f->newRc.left + f->newRc.right) / 2.f, cy = (f->newRc.top + f->newRc.bottom) / 2.f, m = (float)Scale(h, 6);
+        g.DrawLine(&pen, cx - m, cy, cx + m, cy); g.DrawLine(&pen, cx, cy - m, cx, cy + m);
+    }
+    // 3 nút cửa sổ (giống nút gốc của Windows 10)
+    struct { RECT* r; Hit hit; const wchar_t* glyph; } caps[3] = {
+        { &f->minRc, H_MIN, L"\uE921" }, { &f->maxRc, H_MAX, IsZoomed(fr) ? L"\uE923" : L"\uE922" }, { &f->closeRc, H_CLOSE, L"\uE8BB" } };
+    for (auto& c : caps)
+    {
+        bool hov = f->hover == c.hit, pr = f->press == c.hit && hov;
+        COLORREF fg = act ? p.text : p.textDim;
+        if (hov)
+        {
+            COLORREF bg = c.hit == H_CLOSE ? (pr ? RGB(0xF1, 0x70, 0x7A) : p.red) : (pr ? p.tabOff : p.btnHover);
+            HBRUSH hb = CreateSolidBrush(bg); FillRect(dc, c.r, hb); DeleteObject(hb);
+            if (c.hit == H_CLOSE) fg = RGB(255, 255, 255);
+        }
+        DrawGlyph(dc, h, *c.r, c.glyph, fg, 10);
+    }
+    // bookmark
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (int i = 0; i < f->markVisible && i < (int)g_bookmarks.size(); i++)
+        {
+            RECT r = f->markRc[i];
+            if (f->dragging && f->dragMark && i == f->dragIdx) OffsetRect(&r, f->dragDx, 0);
+            if ((f->hover == H_MARK && f->hoverIdx == i) || (f->dragging && f->dragMark && i == f->dragIdx))
+            {
+                HBRUSH hb = CreateSolidBrush(p.markHover); FillRect(dc, &r, hb); DeleteObject(hb);
+            }
+            DrawIconEx(dc, r.left + Scale(h, 8), (r.top + r.bottom - is) / 2, g_bookmarks[i].icon ? g_bookmarks[i].icon : FolderIcon(), is, is, 0, nullptr, DI_NORMAL);
+            RECT tr = { r.left + Scale(h, 8) + is + Scale(h, 6), r.top, r.right - Scale(h, 6), r.bottom };
+            SetTextColor(dc, p.text);
+            DrawTextW(dc, g_bookmarks[i].name.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        if (g_bookmarks.empty())
+        {
+            RECT tr = { Scale(h, 12), capH, rc.right, rc.bottom };
+            SetTextColor(dc, p.textDim);
+            DrawTextW(dc, L"Bấm Ctrl+D (hoặc chuột phải vào đây) để thêm thư mục đang mở vào bookmark", -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
+        if (f->moreRc.right > f->moreRc.left)
+        {
+            if (f->hover == H_MORE) { HBRUSH hb = CreateSolidBrush(p.markHover); FillRect(dc, &f->moreRc, hb); DeleteObject(hb); }
+            SetTextColor(dc, p.text);
+            RECT mr = f->moreRc; DrawTextW(dc, L"\u00BB", -1, &mr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
+        }
+    }
+    SelectObject(dc, oldFont); DeleteObject(font);
+}
+
+// ======================================================================= chuột trên thanh
+
+static Hit HitTest(Frame* f, POINT p, int* idx)
+{
+    *idx = -1;
+    if (PtInRect(&f->closeRc, p)) return H_CLOSE;
+    if (PtInRect(&f->maxRc, p)) return H_MAX;
+    if (PtInRect(&f->minRc, p)) return H_MIN;
+    if (PtInRect(&f->logoRc, p)) return H_LOGO;
+    if (PtInRect(&f->newRc, p)) return H_NEW;
+    HWND h = f->bar;
+    int slope = Scale(h, 8);
+    // tab đang chọn nằm trên cùng → kiểm tra trước
+    std::vector<int> order;
+    if (f->active >= 0 && f->active < (int)f->tabRc.size()) order.push_back(f->active);
+    for (int i = 0; i < (int)f->tabRc.size(); i++) if (i != f->active) order.push_back(i);
+    for (int i : order)
+    {
+        RECT r = f->tabRc[i]; r.left += slope / 2; r.right -= slope / 2;
+        if (PtInRect(&r, p))
+        {
+            *idx = i;
+            RECT xr = { f->tabRc[i].right - slope - Scale(h, 22), r.top, f->tabRc[i].right - slope - Scale(h, 4), r.bottom };
+            return PtInRect(&xr, p) ? H_TABX : H_TAB;
+        }
+    }
+    for (int i = 0; i < (int)f->markRc.size(); i++) if (PtInRect(&f->markRc[i], p)) { *idx = i; return H_MARK; }
+    if (f->moreRc.right > f->moreRc.left && PtInRect(&f->moreRc, p)) return H_MORE;
+    if (p.y >= CapH(f->hwnd)) return H_MARKBAR;
+    return H_EMPTY;
+}
+
+static int InsertIndexAt(Frame* f, int x)
+{
+    for (int i = 0; i < (int)f->tabRc.size(); i++) if (x < (f->tabRc[i].left + f->tabRc[i].right) / 2) return i;
+    return (int)f->tabRc.size();
+}
+
+static HWND FrameStripAt(POINT screen, HWND exclude)
+{
+    HWND w = WindowFromPoint(screen);
+    HWND root = w ? GetAncestor(w, GA_ROOT) : nullptr;
+    if (!root || root == exclude || !State(root)) return nullptr;
+    POINT p = screen; ScreenToClient(root, &p);
+    return p.y >= 0 && p.y < CapH(root) + Scale(root, 6) ? root : nullptr;
+}
+
+static std::wstring InputBox(HWND owner, const wchar_t* title, const std::wstring& init);
+
+static void ShowTabMenu(Frame* f, int i, POINT scr)
+{
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, L"Tab mới\tCtrl+T");
+    AppendMenuW(m, MF_STRING, 2, L"Nhân đôi tab");
+    AppendMenuW(m, MF_STRING | (f->tabs.size() > 1 ? 0 : MF_GRAYED), 3, L"Tách ra cửa sổ mới");
+    AppendMenuW(m, MF_STRING, 4, L"Thêm / bỏ bookmark\tCtrl+D");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 5, L"Đóng tab\tCtrl+W");
+    AppendMenuW(m, MF_STRING | (f->tabs.size() > 1 ? 0 : MF_GRAYED), 6, L"Đóng các tab khác");
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, 0, f->bar, nullptr);
+    DestroyMenu(m);
+    switch (cmd)
+    {
+    case 1: AddTab(f, nullptr, true); break;
+    case 2: AddTab(f, ILClone(f->tabs[i].pidl), true, i + 1); break;
+    case 3: { POINT pt = { scr.x + Scale(f->bar, 40), scr.y + Scale(f->bar, 40) }; TearTab(f, i, pt); break; }
+    case 4: if (i != f->active) ActivateTab(f, i); ToggleBookmark(f); break;
+    case 5: RemoveTab(f, i, true); break;
+    case 6:
+        for (int k = (int)f->tabs.size() - 1; k >= 0; k--) if (k != i) { FreeTab(f->tabs[k]); f->tabs.erase(f->tabs.begin() + k); if (k < i) i--; }
+        f->active = i; Repaint(f); break;
+    }
+}
+
+static void OpenBookmark(Frame* f, int i, bool newTab)
+{
+    std::wstring path;
+    { std::lock_guard<std::mutex> lk(g_mx); if (i < 0 || i >= (int)g_bookmarks.size()) return; path = g_bookmarks[i].path; }
+    PIDLIST_ABSOLUTE p = ParsePath(path);
+    if (!p) { MessageBoxW(f->hwnd, (L"Không tìm thấy thư mục:\n" + path).c_str(), L"MExplorer", MB_ICONWARNING); return; }
+    if (newTab) AddTab(f, p, true);
+    else { Browse(f->hwnd, p); ILFree(p); }
+}
+
+static void ShowMarkMenu(Frame* f, int i, POINT scr)
+{
+    HMENU m = CreatePopupMenu();
+    if (i >= 0)
+    {
+        AppendMenuW(m, MF_STRING, 1, L"Mở");
+        AppendMenuW(m, MF_STRING, 2, L"Mở trong tab mới");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, 3, L"Đổi tên…");
+        AppendMenuW(m, MF_STRING, 4, L"Xoá bookmark");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenuW(m, MF_STRING, 5, L"Thêm / bỏ bookmark thư mục đang mở\tCtrl+D");
+    AppendMenuW(m, MF_STRING, 6, L"Quản lý bookmark…");
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, 0, f->bar, nullptr);
+    DestroyMenu(m);
+    switch (cmd)
+    {
+    case 1: OpenBookmark(f, i, false); break;
+    case 2: OpenBookmark(f, i, true); break;
+    case 3:
+    {
+        std::wstring old;
+        { std::lock_guard<std::mutex> lk(g_mx); if (i < 0 || i >= (int)g_bookmarks.size()) break; old = g_bookmarks[i].name; }
+        std::wstring nn = InputBox(f->hwnd, L"Đổi tên bookmark", old);
+        if (nn.empty() || nn == old) break;
+        { std::lock_guard<std::mutex> lk(g_mx); if (i < (int)g_bookmarks.size()) { g_bookmarks[i].name = nn; SaveBookmarksLocked(); } }
+        BroadcastReload(); break;
+    }
+    case 4:
+        { std::lock_guard<std::mutex> lk(g_mx); if (i >= 0 && i < (int)g_bookmarks.size()) { if (g_bookmarks[i].icon) DestroyIcon(g_bookmarks[i].icon); g_bookmarks.erase(g_bookmarks.begin() + i); SaveBookmarksLocked(); } }
+        BroadcastReload(); break;
+    case 5: ToggleBookmark(f); break;
+    case 6: LaunchHost(L"--settings"); break;
+    }
+}
+
+static void ShowMoreMenu(Frame* f, POINT scr)
+{
+    HMENU m = CreatePopupMenu();
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        for (int i = f->markVisible; i < (int)g_bookmarks.size(); i++) AppendMenuW(m, MF_STRING, 100 + i, g_bookmarks[i].name.c_str());
+    }
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, 0, f->bar, nullptr);
+    DestroyMenu(m);
+    if (cmd >= 100) OpenBookmark(f, cmd - 100, false);
+}
+
+static void ShowLogoMenu(Frame* f)
+{
+    POINT scr = { f->logoRc.left, f->logoRc.bottom }; ClientToScreen(f->bar, &scr);
+    std::wstring st = RegStr(L"UpdateStatus"), nv = RegStr(L"NewVersion");
+    std::wstring upd = st == L"available" ? L"Cập nhật lên v" + nv + L" (bản mới)" : st == L"latest" ? L"Kiểm tra cập nhật\t✓ latest" : L"Kiểm tra cập nhật";
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, L"Cài đặt…");
+    AppendMenuW(m, MF_STRING, 2, L"Thêm / bỏ bookmark thư mục này\tCtrl+D");
+    AppendMenuW(m, MF_STRING, 3, L"Phím tắt");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, 4, upd.c_str());
+    AppendMenuW(m, MF_STRING, 5, L"What's new");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    std::wstring ver = L"MExplorer v" + RegStr(L"Version") + L" · Created by Mondiro";
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 9, ver.c_str());
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, scr.x, scr.y, 0, f->bar, nullptr);
+    DestroyMenu(m);
+    switch (cmd)
+    {
+    case 1: LaunchHost(L"--settings"); break;
+    case 2: ToggleBookmark(f); break;
+    case 3: LaunchHost(L"--shortcuts"); break;
+    case 4: LaunchHost(L"--check-update"); break;
+    case 5: LaunchHost(L"--whatsnew"); break;
+    }
+}
+
+static void EndDrag(Frame* f)
+{
+    if (f->hintTarget) { PostMessageW(f->hintTarget, WM_MX_DROPHINT, (WPARAM)-1, 0); f->hintTarget = nullptr; }
+    f->dragging = false; f->torn = false; f->dragIdx = -1; f->dragDx = 0;
+    if (GetCapture() == f->bar) ReleaseCapture();
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    Repaint(f);
+}
 
 static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    Frame* f = State(GetParent(h));
     switch (m)
     {
     case WM_PAINT:
@@ -72,25 +811,10 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         PAINTSTRUCT ps; HDC real = BeginPaint(h, &ps);
         RECT rc; GetClientRect(h, &rc);
         HDC dc = nullptr;
-        // vùng tiêu đề là "kính" của Windows: phải vẽ qua bộ đệm có kênh alpha thì mới hiện
+        // vùng tiêu đề là "kính" của Windows: vẽ qua bộ đệm có kênh alpha
         HPAINTBUFFER pb = BeginBufferedPaint(real, &rc, BPBF_TOPDOWNDIB, nullptr, &dc);
         if (!pb) dc = real;
-        HWND frame = GetParent(h);
-        int tabH = CapH(frame);
-        RECT top = rc; top.bottom = tabH;
-        HBRUSH b1 = CreateSolidBrush(RGB(0xDE, 0xE1, 0xE6)); FillRect(dc, &top, b1); DeleteObject(b1);
-        RECT bot = rc; bot.top = tabH;
-        HBRUSH b2 = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF)); FillRect(dc, &bot, b2); DeleteObject(b2);
-        RECT tab = { Scale(h, 44), Scale(h, 6), Scale(h, 260), tabH };
-        HBRUSH b3 = CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF)); FillRect(dc, &tab, b3); DeleteObject(b3);
-        SetBkMode(dc, TRANSPARENT);
-        HFONT f = CreateFontW(-Scale(h, 12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-        HGDIOBJ old = SelectObject(dc, f);
-        RECT t = tab; t.left += Scale(h, 14);
-        DrawTextW(dc, L"MExplorer \u2014 tab th\u1EED nghi\u1EC7m", -1, &t, DT_SINGLELINE | DT_VCENTER);
-        RECT bm = bot; bm.left += Scale(h, 12);
-        DrawTextW(dc, L"Bookmark: Video   VFX   Software   Temp   Unity", -1, &bm, DT_SINGLELINE | DT_VCENTER);
-        SelectObject(dc, old); DeleteObject(f);
+        if (f) Paint(f, h, dc, rc);
         if (pb) { BufferedPaintSetAlpha(pb, nullptr, 255); EndBufferedPaint(pb, TRUE); }
         EndPaint(h, &ps);
         return 0;
@@ -98,150 +822,551 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_ERASEBKGND: return 1;
     case WM_NCHITTEST:
     {
-        POINT p = { (short)LOWORD(l), (short)HIWORD(l) }; ScreenToClient(h, &p);
-        HWND frame = GetParent(h);
-        if (p.y < CapH(frame) && (p.x < Scale(h, 44) || p.x > Scale(h, 260))) return HTTRANSPARENT; // chỗ trống + 3 nút gốc → để Explorer xử lý
-        return HTCLIENT;
+        if (!f) return HTTRANSPARENT;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(h, &p);
+        if (!IsZoomed(f->hwnd) && p.y < Scale(h, 4) && !PtInRect(&f->closeRc, p) && !PtInRect(&f->maxRc, p) && !PtInRect(&f->minRc, p)) return HTTRANSPARENT; // viền trên: kéo giãn
+        if (f->dragging) return HTCLIENT;
+        int idx; Hit hit = HitTest(f, p, &idx);
+        return hit == H_EMPTY ? HTTRANSPARENT : HTCLIENT;   // chỗ trống → kéo / double-click cửa sổ như thanh tiêu đề
     }
+    case WM_MOUSEMOVE:
+    {
+        if (!f) break;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        if (!f->tracking) { TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, h, 0 }; TrackMouseEvent(&t); f->tracking = true; }
+        if (f->press != H_NONE && (f->press == H_TAB || f->press == H_MARK) && (w & MK_LBUTTON))
+        {
+            if (!f->dragging && (abs(p.x - f->dragStart.x) > Scale(h, 5) || abs(p.y - f->dragStart.y) > Scale(h, 5)))
+            {
+                f->dragging = true; f->dragMark = f->press == H_MARK; f->dragIdx = f->pressIdx; f->torn = false;
+                RECT r = f->dragMark ? f->markRc[f->dragIdx] : f->tabRc[f->dragIdx];
+                f->dragX = f->dragStart.x - r.left;
+            }
+            if (f->dragging)
+            {
+                RECT rc; GetClientRect(h, &rc);
+                int tearLimit = CapH(f->hwnd) + Scale(h, 40);
+                if (!f->dragMark && (p.y > tearLimit || p.y < -Scale(h, 30) || p.x < -Scale(h, 30) || p.x > rc.right + Scale(h, 30)))
+                {
+                    // tab bị kéo ra khỏi thanh: tách ra / gộp sang cửa sổ khác
+                    f->torn = true;
+                    SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+                    POINT s = p; ClientToScreen(h, &s);
+                    HWND target = FrameStripAt(s, f->hwnd);
+                    if (target != f->hintTarget && f->hintTarget) PostMessageW(f->hintTarget, WM_MX_DROPHINT, (WPARAM)-1, 0);
+                    f->hintTarget = target;
+                    if (target) PostMessageW(target, WM_MX_DROPHINT, (WPARAM)s.x, 0);
+                    if (f->tabs.size() == 1 && !target)
+                    {
+                        // chỉ có 1 tab: kéo cả cửa sổ như Chrome, thả lên thanh tab cửa sổ khác để gộp
+                        EndDrag(f); f->press = H_NONE;
+                        ReleaseCapture();
+                        SendMessageW(f->hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, MAKELPARAM(s.x, s.y));
+                        POINT e; GetCursorPos(&e);
+                        HWND t2 = FrameStripAt(e, f->hwnd);
+                        if (t2) { Frame* ff = State(f->hwnd); if (ff) SendTabTo(ff, 0, t2, -2); }
+                        return 0;
+                    }
+                }
+                else
+                {
+                    if (f->torn) { f->torn = false; SetCursor(LoadCursor(nullptr, IDC_ARROW)); if (f->hintTarget) { PostMessageW(f->hintTarget, WM_MX_DROPHINT, (WPARAM)-1, 0); f->hintTarget = nullptr; } }
+                    std::vector<RECT>& rs = f->dragMark ? f->markRc : f->tabRc;
+                    int i = f->dragIdx;
+                    int left = p.x - f->dragX;
+                    f->dragDx = left - rs[i].left;
+                    int mid = left + (rs[i].right - rs[i].left) / 2;
+                    // đổi chỗ khi qua giữa tab bên cạnh
+                    if (i > 0 && mid < (rs[i - 1].left + rs[i - 1].right) / 2) { if (f->dragMark) { std::lock_guard<std::mutex> lk(g_mx); std::swap(g_bookmarks[i], g_bookmarks[i - 1]); } else { std::swap(f->tabs[i], f->tabs[i - 1]); if (f->active == i) f->active = i - 1; else if (f->active == i - 1) f->active = i; } f->dragIdx = i - 1; }
+                    else if (i + 1 < (int)rs.size() && mid > (rs[i + 1].left + rs[i + 1].right) / 2) { if (f->dragMark) { std::lock_guard<std::mutex> lk(g_mx); std::swap(g_bookmarks[i], g_bookmarks[i + 1]); } else { std::swap(f->tabs[i], f->tabs[i + 1]); if (f->active == i) f->active = i + 1; else if (f->active == i + 1) f->active = i; } f->dragIdx = i + 1; }
+                    RECT rc2; GetClientRect(h, &rc2); Layout(f, h, rc2);
+                    f->dragDx = left - rs[f->dragIdx].left;
+                }
+                Repaint(f);
+                return 0;
+            }
+        }
+        int idx; Hit hit = HitTest(f, p, &idx);
+        if (hit != f->hover || idx != f->hoverIdx) { f->hover = hit; f->hoverIdx = idx; Repaint(f); }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (f) { f->tracking = false; if (f->hover != H_NONE) { f->hover = H_NONE; f->hoverIdx = -1; Repaint(f); } }
+        return 0;
+    case WM_LBUTTONDOWN:
+    {
+        if (!f) break;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        int idx; Hit hit = HitTest(f, p, &idx);
+        f->press = hit; f->pressIdx = idx; f->dragStart = p;
+        SetCapture(h);
+        if (hit == H_TAB) ActivateTab(f, idx);
+        if (hit == H_LOGO) { f->press = H_NONE; ReleaseCapture(); ShowLogoMenu(f); }
+        Repaint(f);
+        return 0;
+    }
+    case WM_LBUTTONUP:
+    {
+        if (!f) break;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        int idx; Hit hit = HitTest(f, p, &idx);
+        Hit pr = f->press; int pi = f->pressIdx; f->press = H_NONE;
+        if (f->dragging)
+        {
+            bool torn = f->torn, mark = f->dragMark; int di = f->dragIdx; HWND target = f->hintTarget;
+            if (target) { PostMessageW(target, WM_MX_DROPHINT, (WPARAM)-1, 0); f->hintTarget = nullptr; }
+            EndDrag(f);
+            POINT s = p; ClientToScreen(h, &s);
+            if (mark) { std::lock_guard<std::mutex> lk(g_mx); SaveBookmarksLocked(); }
+            if (mark) BroadcastReload();
+            else if (torn)
+            {
+                HWND t2 = FrameStripAt(s, f->hwnd);
+                if (t2) SendTabTo(f, di, t2, -2);
+                else TearTab(f, di, s);
+            }
+            return 0;
+        }
+        if (GetCapture() == h) ReleaseCapture();
+        if (hit == pr && idx == pi)
+        {
+            switch (hit)
+            {
+            case H_TABX: RemoveTab(f, idx, true); break;
+            case H_NEW: AddTab(f, nullptr, true); break;
+            case H_MIN: PostMessageW(f->hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0); break;
+            case H_MAX: PostMessageW(f->hwnd, WM_SYSCOMMAND, IsZoomed(f->hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0); break;
+            case H_CLOSE: PostMessageW(f->hwnd, WM_SYSCOMMAND, SC_CLOSE, 0); break;
+            case H_MARK: OpenBookmark(f, idx, (GetKeyState(VK_CONTROL) & 0x8000) != 0); break;
+            case H_MORE: { POINT s = { f->moreRc.left, f->moreRc.bottom }; ClientToScreen(h, &s); ShowMoreMenu(f, s); break; }
+            default: break;
+            }
+        }
+        Repaint(f);
+        return 0;
+    }
+    case WM_LBUTTONDBLCLK:
+    {
+        if (!f) break;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        int idx; if (HitTest(f, p, &idx) == H_EMPTY) PostMessageW(f->hwnd, WM_SYSCOMMAND, IsZoomed(f->hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        return 0;
+    }
+    case WM_MBUTTONUP:
+    {
+        if (!f) break;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) };
+        int idx; Hit hit = HitTest(f, p, &idx);
+        if (hit == H_TAB || hit == H_TABX) RemoveTab(f, idx, true);
+        else if (hit == H_MARK) OpenBookmark(f, idx, true);
+        return 0;
+    }
+    case WM_RBUTTONUP:
+    {
+        if (!f) break;
+        POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }, s = p; ClientToScreen(h, &s);
+        int idx; Hit hit = HitTest(f, p, &idx);
+        if (hit == H_TAB || hit == H_TABX) ShowTabMenu(f, idx, s);
+        else if (hit == H_MARK) ShowMarkMenu(f, idx, s);
+        else if (hit == H_MARKBAR || hit == H_MORE) ShowMarkMenu(f, -1, s);
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (f && f->dragging && (HWND)l != h) EndDrag(f);
+        if (f) f->press = H_NONE;
+        return 0;
+    case WM_SETCURSOR:
+        if (f && f->dragging && f->torn) { SetCursor(LoadCursor(nullptr, IDC_SIZEALL)); return TRUE; }
+        break;
+    case WM_TIMER:
+        if (f && w == 1) { f->pulse = !f->pulse; if (RegStr(L"UpdateStatus") == L"available") Repaint(f); }
+        return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 
-// ---------------------------------------------------------------- đẩy giao diện Explorer xuống dưới thanh
+// ======================================================================= ô nhập tên (đổi tên bookmark)
+
+struct InputState { std::wstring text; bool done = false, ok = false; HWND edit = nullptr; };
+
+static LRESULT CALLBACK InputProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    auto* st = (InputState*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    switch (m)
+    {
+    case WM_COMMAND:
+        if (!st) break;
+        if (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)
+        {
+            st->ok = LOWORD(w) == IDOK;
+            if (st->ok) { int n = GetWindowTextLengthW(st->edit); st->text.assign(n, 0); GetWindowTextW(st->edit, &st->text[0], n + 1); }
+            st->done = true;
+        }
+        return 0;
+    case WM_CLOSE: if (st) st->done = true; return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
+static std::wstring InputBox(HWND owner, const wchar_t* title, const std::wstring& init)
+{
+    static bool reg = false;
+    if (!reg)
+    {
+        WNDCLASSW wc{}; wc.lpfnWndProc = InputProc; wc.hInstance = g_inst; wc.lpszClassName = INPUT_CLASS;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        RegisterClassW(&wc); reg = true;
+    }
+    int W = Scale(owner, 380), H = Scale(owner, 150);
+    RECT or_; GetWindowRect(owner, &or_);
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, INPUT_CLASS, title, WS_POPUP | WS_CAPTION | WS_SYSMENU,
+        (or_.left + or_.right - W) / 2, or_.top + Scale(owner, 120), W, H, owner, nullptr, g_inst, nullptr);
+    InputState st; st.text = init;
+    SetWindowLongPtrW(dlg, GWLP_USERDATA, (LONG_PTR)&st);
+    HFONT font = UiFont(owner, 12);
+    RECT cr; GetClientRect(dlg, &cr);
+    int pad = Scale(owner, 14);
+    st.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", init.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+        pad, pad, cr.right - pad * 2, Scale(owner, 26), dlg, (HMENU)100, g_inst, nullptr);
+    HWND ok = CreateWindowExW(0, L"BUTTON", L"Lưu", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        cr.right - pad - Scale(owner, 170), cr.bottom - pad - Scale(owner, 28), Scale(owner, 80), Scale(owner, 28), dlg, (HMENU)IDOK, g_inst, nullptr);
+    HWND cancel = CreateWindowExW(0, L"BUTTON", L"Huỷ", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        cr.right - pad - Scale(owner, 82), cr.bottom - pad - Scale(owner, 28), Scale(owner, 80), Scale(owner, 28), dlg, (HMENU)IDCANCEL, g_inst, nullptr);
+    for (HWND c : { st.edit, ok, cancel }) SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
+    EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetFocus(st.edit); SendMessageW(st.edit, EM_SETSEL, 0, -1);
+    MSG msg;
+    while (!st.done && GetMessageW(&msg, nullptr, 0, 0))
+    {
+        if (!IsDialogMessageW(dlg, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    }
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+    DestroyWindow(dlg);
+    DeleteObject(font);
+    if (!st.ok) return L"";
+    std::wstring t = st.text;
+    while (!t.empty() && iswspace(t.back())) t.pop_back();
+    while (!t.empty() && iswspace(t.front())) t.erase(t.begin());
+    return t;
+}
+
+// ======================================================================= đẩy giao diện Explorer xuống dưới thanh bookmark
 
 static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
+    WNDPROC old = OldProc(h, K_CHILD);
     if (m == WM_WINDOWPOSCHANGING)
     {
         auto* p = (WINDOWPOS*)l;
         HWND parent = GetParent(h);
-        RECT pc; GetClientRect(parent, &pc);
-        if (!(p->flags & SWP_NOMOVE))
+        if (State(parent))
         {
-            // hàng ribbon (File / Home…) nằm ngay dưới vùng tiêu đề → biết được chiều cao vùng tiêu đề
-            if (!(p->flags & SWP_NOSIZE) && p->cx > 0 && p->cy > 0 && p->cy < Scale(parent, 60) && IsClass(h, L"UIRibbonCommandBarDock") && p->y < Scale(parent, 60))
+            RECT pc; GetClientRect(parent, &pc);
+            if (!(p->flags & SWP_NOMOVE))
             {
-                if ((int)(INT_PTR)GetPropW(parent, L"MxCapH") != p->y)
+                // hàng ribbon (File / Home…) nằm ngay dưới vùng tiêu đề → biết được chiều cao vùng tiêu đề
+                if (!(p->flags & SWP_NOSIZE) && p->cx > 0 && p->cy > 0 && p->cy < Scale(parent, 60) && IsClass(h, L"UIRibbonCommandBarDock") && p->y < Scale(parent, 60))
                 {
-                    SetPropW(parent, L"MxCapH", (HANDLE)(INT_PTR)p->y);
-                    HWND bar = (HWND)GetPropW(parent, L"MxBar");
-                    if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, pc.right, BarH(parent), SWP_NOACTIVATE);
+                    if ((int)(INT_PTR)GetPropW(parent, L"MxCapH") != p->y)
+                    {
+                        SetPropW(parent, L"MxCapH", (HANDLE)(INT_PTR)p->y);
+                        Frame* f = State(parent);
+                        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, 0, pc.right, BarH(parent), SWP_NOACTIVATE);
+                    }
                 }
+                p->y += Scale(parent, MARK_H);
             }
-            p->y += Scale(parent, MARK_H);
-        }
-        if (!(p->flags & SWP_NOSIZE))
-        {
-            int y = p->y;
-            if (p->flags & SWP_NOMOVE) { RECT r; GetWindowRect(h, &r); MapWindowPoints(nullptr, parent, (POINT*)&r, 2); y = r.top; }
-            if (y + p->cy > pc.bottom) p->cy = pc.bottom - y > 0 ? pc.bottom - y : 0;
+            if (!(p->flags & SWP_NOSIZE))
+            {
+                int y = p->y;
+                if (p->flags & SWP_NOMOVE) { RECT r; GetWindowRect(h, &r); MapWindowPoints(nullptr, parent, (POINT*)&r, 2); y = r.top; }
+                if (y + p->cy > pc.bottom) p->cy = pc.bottom - y > 0 ? pc.bottom - y : 0;
+            }
         }
     }
-    WNDPROC old = OldProc(h, K_CHILD);
-    if (m == WM_NCDESTROY) Unhook(h, K_CHILD);
+    if (m == WM_NCDESTROY) { LRESULT r = CallWindowProcW(old ? old : DefWindowProcW, h, m, w, l); RemovePropW(h, K_CHILD); return r; }
     return CallWindowProcW(old ? old : DefWindowProcW, h, m, w, l);
 }
 
-static void HookChildren(HWND frame)
+static void HookChildren(HWND frame, HWND bar)
 {
-    HWND bar = (HWND)GetPropW(frame, L"MxBar");
     for (HWND c = GetWindow(frame, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
-    {
-        if (c == bar) continue;
-        if (Hook(c, K_CHILD, ChildProc))
-        {
-            wchar_t cls[64]; GetClassNameW(c, cls, 64);
-            Log(L"  hook child %ls", cls);
-        }
-    }
+        if (c != bar) Hook(c, K_CHILD, ChildProc);
 }
 
 static void Relayout(HWND frame)
 {
-    if (t_relayout) return;
-    t_relayout = true;
     RECT rc; GetClientRect(frame, &rc);
     SendMessageW(frame, WM_SIZE, IsZoomed(frame) ? SIZE_MAXIMIZED : SIZE_RESTORED, MAKELPARAM(rc.right, rc.bottom));
-    t_relayout = false;
+}
+
+// ======================================================================= cửa sổ Explorer
+
+static void Detach(HWND frame);
+
+static void Sync(Frame* f)
+{
+    PIDLIST_ABSOLUTE cur = CurrentPidl(f->hwnd);
+    if (!cur) return;
+    if (!f->synced)
+    {
+        f->synced = true;
+        if (f->tabs.empty()) { Tab t; SetTabPidl(t, cur); f->tabs.push_back(t); f->active = 0; cur = nullptr; }
+        // cửa sổ Explorer mới mở → gộp thành tab của cửa sổ đang có
+        if (f->merging)
+        {
+            HWND target = OtherFrame(f->hwnd);
+            if (target)
+            {
+                Log(L"merge new window into %p", target);
+                SendTabTo(f, 0, target, -1);
+                if (cur) ILFree(cur);
+                return;
+            }
+            f->merging = false;
+            ShowWindow(f->hwnd, SW_SHOW);
+        }
+        // cửa sổ vừa tách ra từ 1 tab → đặt vào chỗ thả chuột
+        if (g_tearPos.x != -1 && GetTickCount() < g_tearUntil)
+        {
+            RECT r; GetWindowRect(f->hwnd, &r);
+            SetWindowPos(f->hwnd, nullptr, g_tearPos.x - Scale(f->hwnd, 140), g_tearPos.y - Scale(f->hwnd, 16), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            g_tearPos = { -1, -1 };
+        }
+        Repaint(f);
+        DumpState(f, L"attached");
+    }
+    if (cur)
+    {
+        if (f->active >= 0 && f->active < (int)f->tabs.size() && !ILIsEqual(cur, f->tabs[f->active].pidl))
+        {
+            SetTabPidl(f->tabs[f->active], cur); Repaint(f);
+        }
+        else ILFree(cur);
+    }
 }
 
 static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     WNDPROC old = OldProc(h, K_FRAME);
     auto Def = [&](UINT mm, WPARAM ww, LPARAM ll) { return CallWindowProcW(old ? old : DefWindowProcW, h, mm, ww, ll); };
+    Frame* f = State(h);
+    if (f)
+    {
+        if (m == WM_MX_ADDTAB)
+        {
+            int flags = LOWORD(l), idx = (int)HIWORD(l) - 1;
+            if (flags & 2) idx = f->dropHint;
+            f->dropHint = -1;
+            AddTab(f, (PIDLIST_ABSOLUTE)w, (flags & 1) != 0, idx);
+            if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+            SetForegroundWindow(h);
+            DumpState(f, L"addtab");
+            return 0;
+        }
+        if (m == WM_MX_DROPHINT)
+        {
+            int nh = -1;
+            if ((int)w != -1) { POINT p = { (int)w, 0 }; ScreenToClient(f->bar, &p); nh = InsertIndexAt(f, p.x); }
+            if (nh != f->dropHint) { f->dropHint = nh; Repaint(f); }
+            return 0;
+        }
+        if (m == WM_MX_RELOAD) { { std::lock_guard<std::mutex> lk(g_mx); LoadBookmarksLocked(true); } Repaint(f); return 0; }
+        if (m == WM_MX_DETACH) { Detach(h); return 0; }
+        if (m == WM_MX_CMD)
+        {
+            switch (w)
+            {
+            case 1: AddTab(f, nullptr, true); break;
+            case 2: RemoveTab(f, f->active, true); break;
+            case 3: if (f->tabs.size() > 1) ActivateTab(f, (f->active + 1) % (int)f->tabs.size()); break;
+            case 4: ToggleBookmark(f); break;
+            case 5: break;
+            case 6: ActivateTab(f, (int)l); break;
+            case 8: { RECT r; GetWindowRect(h, &r); TearTab(f, f->active, POINT{ r.left + Scale(h, 120), r.top + Scale(h, 80) }); break; }
+            case 9: { HWND t = OtherFrame(h); if (t) SendTabTo(f, f->active, t, -1); break; }
+            case 10: Detach(h); return 0;
+            }
+            DumpState(f, L"cmd");
+            return 0;
+        }
+    }
     switch (m)
     {
+    case WM_MX_SYNC:
+        if (f) Sync(f);
+        return 0;
+    case WM_TIMER:
+        if (w == 0x4D58 && f) { Sync(f); return 0; }
+        break;
+    case WM_SETTEXT:
+    {
+        LRESULT r = Def(m, w, l);
+        PostMessageW(h, WM_MX_SYNC, 0, 0);   // Explorer đổi tiêu đề mỗi lần đổi thư mục
+        return r;
+    }
     case WM_SIZE:
     {
         LRESULT r = Def(m, w, l);
-        HWND bar = (HWND)GetPropW(h, L"MxBar");
-        if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, LOWORD(l), BarH(h), SWP_NOACTIVATE);
+        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, 0, LOWORD(l), BarH(h), SWP_NOACTIVATE);
         return r;
     }
     case WM_PAINT:
     case WM_NCPAINT:
     case WM_NCACTIVATE:
-    case WM_ACTIVATE:
     case WM_DWMCOMPOSITIONCHANGED:
     {
         // Explorer tự vẽ tiêu đề lên vùng này → vẽ lại hàng tab ngay sau đó
         LRESULT r = Def(m, w, l);
-        HWND bar = (HWND)GetPropW(h, L"MxBar");
-        if (bar) RedrawWindow(bar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+        if (f && f->bar) RedrawWindow(f->bar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+        return r;
+    }
+    case WM_ACTIVATE:
+    {
+        LRESULT r = Def(m, w, l);
+        if (LOWORD(w) != WA_INACTIVE) { std::lock_guard<std::mutex> lk(g_mx); g_lastActive = h; }
+        if (f && f->bar) RedrawWindow(f->bar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+        return r;
+    }
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+    {
+        LRESULT r = Def(m, w, l);
+        if (f) Repaint(f);
         return r;
     }
     case WM_PARENTNOTIFY:
-        if (LOWORD(w) == WM_CREATE) { HookChildren(h); }
+        if (LOWORD(w) == WM_CREATE && f) HookChildren(h, f->bar);
         break;
     case WM_NCDESTROY:
-        RemovePropW(h, L"MxBar"); RemovePropW(h, L"MxCapH");
-        Unhook(h, K_FRAME);
-        return CallWindowProcW(old ? old : DefWindowProcW, h, m, w, l);
+    {
+        LRESULT r = Def(m, w, l);
+        if (f)
+        {
+            for (auto& t : f->tabs) FreeTab(t);
+            delete f;
+        }
+        RemovePropW(h, K_STATE); RemovePropW(h, L"MxCapH");
+        RemovePropW(h, K_FRAME);
+        {
+            std::lock_guard<std::mutex> lk(g_mx);
+            g_frames.erase(std::remove(g_frames.begin(), g_frames.end(), h), g_frames.end());
+            if (g_lastActive == h) g_lastActive = g_frames.empty() ? nullptr : g_frames.back();
+        }
+        return r;
+    }
     }
     return Def(m, w, l);
 }
 
-static void DumpChildren(HWND frame, const wchar_t* label)
-{
-    for (HWND c = GetWindow(frame, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
-    {
-        wchar_t cls[64]; GetClassNameW(c, cls, 64);
-        RECT r; GetWindowRect(c, &r); MapWindowPoints(nullptr, frame, (POINT*)&r, 2);
-        Log(L"  %ls %ls (%d,%d %dx%d) vis=%d", label, cls, r.left, r.top, r.right - r.left, r.bottom - r.top, IsWindowVisible(c));
-    }
-}
+static LRESULT CALLBACK KeyProc(int code, WPARAM w, LPARAM l);
 
 static void Attach(HWND frame)
 {
-    static bool bp = false; if (!bp) { BufferedPaintInit(); bp = true; }
-    if (GetPropW(frame, L"MxBar")) return;
-    Log(L"attach %p", frame);
-    DumpChildren(frame, L"before");
-    static bool reg = false;
-    if (!reg)
+    if (State(frame)) return;
+    static bool once = false;
+    if (!once)
     {
-        WNDCLASSW wc{}; wc.lpfnWndProc = BarProc; wc.hInstance = g_inst; wc.lpszClassName = BAR_CLASS; wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        RegisterClassW(&wc); reg = true;
+        once = true;
+        BufferedPaintInit();
+        Gdiplus::GdiplusStartupInput in; Gdiplus::GdiplusStartup(&g_gdipToken, &in, nullptr);
+        WNDCLASSW wc{}; wc.lpfnWndProc = BarProc; wc.hInstance = g_inst; wc.lpszClassName = BAR_CLASS; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.style = CS_DBLCLKS;
+        RegisterClassW(&wc);
+        std::lock_guard<std::mutex> lk(g_mx); LoadBookmarksLocked(true);
     }
-    RECT rc; GetClientRect(frame, &rc);
-    // lấy chiều cao vùng tiêu đề từ hàng ribbon đang hiện
+    if (!t_kbd) t_kbd = SetWindowsHookExW(WH_GETMESSAGE, KeyProc, nullptr, GetCurrentThreadId());
+
+    auto* f = new Frame(); f->hwnd = frame;
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        bool others = false;
+        for (HWND o : g_frames) if (IsWindow(o) && IsWindowVisible(o)) others = true;
+        f->merging = others && RegDword(L"AutoMerge", 1) != 0 && GetTickCount() >= g_noMergeUntil;
+        g_frames.push_back(frame);
+    }
+    SetPropW(frame, K_STATE, f);
+    if (f->merging) ShowWindow(frame, SW_HIDE);   // sắp gộp vào cửa sổ khác → giấu đi cho khỏi nháy
+
+    // chiều cao vùng tiêu đề lấy từ hàng ribbon đang hiện
     for (HWND c = GetWindow(frame, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT))
     {
         RECT r; GetWindowRect(c, &r); MapWindowPoints(nullptr, frame, (POINT*)&r, 2);
         if (IsClass(c, L"UIRibbonCommandBarDock") && IsWindowVisible(c) && r.bottom > r.top && r.right > r.left) { SetPropW(frame, L"MxCapH", (HANDLE)(INT_PTR)r.top); break; }
     }
-    HWND bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
-    SetPropW(frame, L"MxBar", bar);
+    RECT rc; GetClientRect(frame, &rc);
+    f->bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
     Hook(frame, K_FRAME, FrameProc);
-    // để Explorer không vẽ đè lên thanh của mình
-    LONG_PTR st = GetWindowLongPtrW(frame, GWL_STYLE);
-    Log(L"frame style=0x%08llX exstyle=0x%08llX", (long long)st, (long long)GetWindowLongPtrW(frame, GWL_EXSTYLE));
-    SetWindowLongPtrW(frame, GWL_STYLE, st | WS_CLIPCHILDREN);
-    HookChildren(frame);
+    SetWindowLongPtrW(frame, GWL_STYLE, GetWindowLongPtrW(frame, GWL_STYLE) | WS_CLIPCHILDREN);   // Explorer không vẽ đè lên thanh
+    HookChildren(frame, f->bar);
     Relayout(frame);
-    SetWindowPos(bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    DumpChildren(frame, L"after");
+    SetWindowPos(f->bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetTimer(frame, 0x4D58, 1000, nullptr);
+    SetTimer(f->bar, 1, 650, nullptr);
+    PostMessageW(frame, WM_MX_SYNC, 0, 0);
+    Log(L"attach %p merging=%d", frame, f->merging);
 }
+
+static void Detach(HWND frame)
+{
+    Frame* f = State(frame);
+    if (!f) return;
+    KillTimer(frame, 0x4D58);
+    for (HWND c = GetWindow(frame, GW_CHILD); c; c = GetWindow(c, GW_HWNDNEXT)) if (c != f->bar) Unhook(c, K_CHILD, ChildProc);
+    if (f->bar) DestroyWindow(f->bar);
+    Unhook(frame, K_FRAME, FrameProc);
+    for (auto& t : f->tabs) FreeTab(t);
+    delete f;
+    RemovePropW(frame, K_STATE); RemovePropW(frame, L"MxCapH");
+    {
+        std::lock_guard<std::mutex> lk(g_mx);
+        g_frames.erase(std::remove(g_frames.begin(), g_frames.end(), frame), g_frames.end());
+        if (g_lastActive == frame) g_lastActive = nullptr;
+    }
+    Relayout(frame);
+    RedrawWindow(frame, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+    Log(L"detach %p", frame);
+}
+
+// ======================================================================= phím tắt (chỉ trong cửa sổ Explorer có MExplorer)
+
+static LRESULT CALLBACK KeyProc(int code, WPARAM w, LPARAM l)
+{
+    if (code == HC_ACTION && w == PM_REMOVE)
+    {
+        MSG* msg = (MSG*)l;
+        if (msg->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000))
+        {
+            HWND root = msg->hwnd ? GetAncestor(msg->hwnd, GA_ROOT) : nullptr;
+            Frame* f = root ? State(root) : nullptr;
+            if (f)
+            {
+                bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0, handled = true;
+                switch (msg->wParam)
+                {
+                case 'T': AddTab(f, nullptr, true); break;
+                case 'W': RemoveTab(f, f->active, true); break;
+                case 'D': if (!shift) ToggleBookmark(f); else handled = false; break;
+                case VK_TAB:
+                    if (f->tabs.size() > 1) ActivateTab(f, (f->active + (shift ? (int)f->tabs.size() - 1 : 1)) % (int)f->tabs.size());
+                    break;
+                default:
+                    if (msg->wParam >= '1' && msg->wParam <= '9' && !shift)
+                    {
+                        int i = msg->wParam == '9' ? (int)f->tabs.size() - 1 : (int)(msg->wParam - '1');
+                        ActivateTab(f, i);
+                    }
+                    else handled = false;
+                }
+                if (handled) msg->message = WM_NULL;
+            }
+        }
+    }
+    return CallNextHookEx(t_kbd, code, w, l);
+}
+
+// ======================================================================= điểm vào: App gọi SetWindowsHookEx với hàm này
 
 static BOOL CALLBACK FindFrames(HWND h, LPARAM)
 {
@@ -254,16 +1379,30 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK MxGetMsgProc(int code, WPARAM 
     if (!t_init)
     {
         t_init = true;
-        // giữ DLL ở lại trong Explorer kể cả khi app gỡ hook
-        HMODULE self;
+        HMODULE self;   // giữ DLL ở lại trong Explorer kể cả khi app gỡ hook
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)&MxGetMsgProc, &self);
         EnumThreadWindows(GetCurrentThreadId(), FindFrames, 0);
+    }
+    else if (code == HC_ACTION)
+    {
+        MSG* msg = (MSG*)l;
+        // cửa sổ Explorer mới trên cùng luồng
+        if (msg->message == WM_NULL && msg->hwnd && IsClass(msg->hwnd, L"CabinetWClass") && !State(msg->hwnd)) Attach(msg->hwnd);
     }
     return CallNextHookEx(nullptr, code, w, l);
 }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID)
 {
-    if (reason == DLL_PROCESS_ATTACH) { g_inst = h; DisableThreadLibraryCalls(h); }
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        g_inst = h;
+        DisableThreadLibraryCalls(h);
+        WM_MX_CMD = RegisterWindowMessageW(L"MExplorer.Cmd");
+        WM_MX_ADDTAB = RegisterWindowMessageW(L"MExplorer.AddTab");
+        WM_MX_DROPHINT = RegisterWindowMessageW(L"MExplorer.DropHint");
+        WM_MX_RELOAD = RegisterWindowMessageW(L"MExplorer.Reload");
+        WM_MX_DETACH = RegisterWindowMessageW(L"MExplorer.Detach");
+    }
     return TRUE;
 }

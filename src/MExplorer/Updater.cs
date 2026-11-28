@@ -32,7 +32,13 @@ public sealed class Updater
         }
     }
 
-    void Set(string s) { Status = s; Changed?.Invoke(); }
+    void Set(string s)
+    {
+        Status = s;
+        // add-on trong Explorer đọc trạng thái này để hiện chấm xanh trên logo
+        if (s is "latest" or "available" or "dev") { App.SetStr("UpdateStatus", s); App.SetStr("NewVersion", NewVersion); }
+        Changed?.Invoke();
+    }
 
     public async Task CheckAsync()
     {

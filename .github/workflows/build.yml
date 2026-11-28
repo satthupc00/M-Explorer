@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: windows-latest
+    # Windows Server 2022: Explorer giống Windows 10 (có ribbon)
+    runs-on: windows-2022
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO_URL: https://github.com/${{ github.repository }}
@@ -33,60 +34,22 @@ jobs:
           Write-Host "Version $v, release exists: $exists"
           exit 0
 
+      - name: Build Explorer add-on (C++)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\mingw64\bin;$env:PATH"
+          g++ -std=c++17 -O2 -shared -municode -static -static-libgcc -static-libstdc++ -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 `
+            -o src/MExplorer/MExplorerHook.dll src/MExplorerHook/hook.cpp `
+            -lgdiplus -luxtheme -ldwmapi -lshell32 -lole32 -luuid -luser32 -lgdi32 -ladvapi32
+          if ($LASTEXITCODE -ne 0) { throw 'add-on build failed' }
+          objdump -p src/MExplorer/MExplorerHook.dll | Select-String 'DLL Name'
+
       - name: Publish
         run: dotnet publish src/MExplorer/MExplorer.csproj -c Release -r win-x64 --self-contained true -o publish
 
-      - name: Smoke test
+      - name: Smoke test on real Explorer
         shell: pwsh
-        run: |
-          $dir = Join-Path $PWD 'smoke'
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          # Giả lập "mở thư mục bằng MExplorer": lệnh open của thư mục ghi ra file để kiểm tra
-          $marker = Join-Path $PWD 'open-marker.txt'
-          $key = 'HKCU:\Software\Classes\Directory\shell\open\command'
-          New-Item -Path $key -Force | Out-Null
-          Set-ItemProperty -Path $key -Name '(default)' -Value "cmd.exe /c echo %1 >> `"$marker`""
-          Set-ItemProperty -Path $key -Name 'DelegateExecute' -Value ''
-          Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell' -Name '(default)' -Value 'open'
-          "MARKER=$marker" | Out-File -FilePath $env:GITHUB_ENV -Append
-          # Bật "Expand to open folder" như máy người dùng
-          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'NavPaneExpandToCurrentFolder' -Value 1 -Type DWord
-          $p = Start-Process -FilePath publish\MExplorer.exe -ArgumentList '--smoke', "`"$dir`"", "`"$env:WINDIR`"" -PassThru
-          if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host 'SMOKE TIMEOUT' }
-          if (Test-Path "$dir\log.txt") { Get-Content "$dir\log.txt" } else { Write-Host 'no log' }
-          if (-not (Select-String -Path "$dir\log.txt" -Pattern 'SMOKE done' -Quiet)) { throw 'Smoke test failed' }
-
-      - name: Check folder-open redirect (info only)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          if (Test-Path $env:MARKER) { Write-Host "IN-VIEW OPEN WENT OUTSIDE: $(Get-Content $env:MARKER)" } else { Write-Host 'IN-VIEW OPEN STAYED IN PLACE' }
-          Start-Process -FilePath $env:WINDIR
-          Start-Sleep -Seconds 4
-          if (Test-Path $env:MARKER) { Write-Host "THIRD-PARTY OPEN REDIRECT OK: $(Get-Content $env:MARKER)" } else { Write-Host 'THIRD-PARTY OPEN NOT REDIRECTED' }
-          Remove-Item -Path 'HKCU:\Software\Classes\Directory\shell' -Recurse -Force
-
-      - name: Check Windows "open in new window" redirect (info only)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $out = Join-Path $PWD 'verb-out.txt'
-          $key = 'HKCU:\Software\Classes\Folder\shell\opennewwindow\command'
-          New-Item -Path $key -Force | Out-Null
-          Set-ItemProperty -Path $key -Name '(default)' -Value "cmd.exe /c echo %1 > `"$out`""
-          Set-ItemProperty -Path $key -Name 'DelegateExecute' -Value ''
-          Start-Process -FilePath $env:WINDIR -Verb opennewwindow
-          Start-Sleep -Seconds 4
-          if (Test-Path $out) { Write-Host "VERB REDIRECT OK: $(Get-Content $out)" } else { Write-Host 'VERB REDIRECT NOT TRIGGERED' }
-          Remove-Item -Path 'HKCU:\Software\Classes\Folder\shell\opennewwindow' -Recurse -Force
-          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object -First 3 | Format-Table Id, MainWindowTitle
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke
-          path: smoke
-          if-no-files-found: ignore
+        run: ./tools/v2smoke.ps1 -Exe (Resolve-Path publish\MExplorer.exe).Path -Dir (Join-Path $PWD 'smoke')
 
       - name: Release notes
         if: steps.ver.outputs.release == 'yes' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))

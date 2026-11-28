@@ -12,7 +12,7 @@
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <AssemblyName>MExplorer</AssemblyName>
     <RootNamespace>MExplorer</RootNamespace>
-    <Version>1.2.1</Version>
+    <Version>2.0.0</Version>
     <Product>MExplorer</Product>
     <Company>Mondiro</Company>
     <Copyright>Created by Mondiro</Copyright>
@@ -25,5 +25,7 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- add-on chạy trong Explorer (C++), build riêng bằng MinGW rồi chép vào đây -->
+    <Content Include="MExplorerHook.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('MExplorerHook.dll')" />
   </ItemGroup>
 </Project>

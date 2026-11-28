@@ -5,3 +5,4 @@ Releases/
 smoke/
 *.user
 .vs/
+src/MExplorer/MExplorerHook.dll

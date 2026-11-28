@@ -1,11 +1,18 @@
 {
-  "version": "1.2.1",
+  "version": "2.0.0",
   "date": "2026-11-28",
-  "new": [],
-  "improved": [],
+  "new": [
+    "MExplorer 2.0 làm lại theo kiểu Clover: thanh tab và thanh bookmark gắn thẳng vào cửa sổ Explorer gốc của Windows, giao diện Explorer giữ nguyên",
+    "Tab nằm ngay chỗ thanh tiêu đề; mở Explorer mới (Win + E, mở thư mục từ app khác…) tự gộp thành tab",
+    "Kéo tab để đổi chỗ, kéo ra ngoài để tách thành cửa sổ riêng, thả lên thanh tab cửa sổ khác để gộp",
+    "Thanh bookmark: Ctrl + D để ghim thư mục đang mở, chuột giữa để mở ở tab mới, kéo để sắp xếp",
+    "Phím tắt Ctrl + T / W / Tab / 1…9 cho tab"
+  ],
+  "improved": [
+    "Bookmark của bản cũ được chuyển sang tự động",
+    "Cài đặt riêng: tự gộp cửa sổ, khởi động cùng Windows, quản lý bookmark"
+  ],
   "fixed": [
-    "Bấm vào thư mục trong cây bên trái giờ mở thư mục đó ở khung bên phải",
-    "Mở rộng / thu gọn thư mục trong cây bên trái hoạt động bình thường",
-    "Ctrl + N tạo thư mục mới rồi chọn sẵn và vào chế độ đổi tên ngay"
+    "Bỏ các thay đổi Win + E / mở thư mục của bản cũ, trả về cho Explorer gốc"
   ]
 }

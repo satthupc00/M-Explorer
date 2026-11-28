@@ -4,54 +4,100 @@ namespace MExplorer;
 
 static class Program
 {
+    static bool _firstRun;
+
     [STAThread]
     static void Main(string[] args)
     {
-        // Khi gỡ app: trả Win+E và "Mở trong cửa sổ mới" về cho Explorer của Windows
-        VelopackApp.Build().OnBeforeUninstallFastCallback(_ => ShellIntegration.Apply(false, false, false)).Run();
+        VelopackApp.Build()
+            .OnFirstRun(_ => _firstRun = true)
+            .OnBeforeUninstallFastCallback(_ => { try { App.Injector = new Injector(); App.Uninstall(); } catch { } })
+            .Run();
 
-        string? smokeDir = null, openPath = null;
+        string command = "--background";
+        string? openPath = null;
         for (int i = 0; i < args.Length; i++)
         {
-            if (args[i] == "--smoke" && i + 1 < args.Length) smokeDir = args[++i];
-            else if (args[i] == "--variant" && i + 1 < args.Length) App.Variant = args[++i];
-            else if (args[i] == "--probe") App.Probe = true;
-            else if (!args[i].StartsWith("--")) openPath = args[i];
+            var a = args[i];
+            if (a == "--smoke" && i + 1 < args.Length) App.SmokeDir = args[++i];
+            else if (a is "--settings" or "--shortcuts" or "--whatsnew" or "--check-update" or "--background" or "--quit") command = a;
+            else if (!a.StartsWith("--")) openPath = a;
         }
-        if (smokeDir != null) { Log.Dir = smokeDir; App.SmokeDir = smokeDir; }
-        else if (!SingleInstance.TryBecomePrimary() && SingleInstance.SendToPrimary(openPath ?? "")) return;
+        if (App.SmokeDir != null) Log.Dir = App.SmokeDir;
+
+        // Bản 1.x có thể đã chuyển Win+E / mở thư mục sang MExplorer → trả về cho Explorer gốc trước tiên
+        LegacyIntegration.Remove();
+        if (openPath != null) { App.OpenInExplorer(openPath); command = "--background"; }
+
+        if (!SingleInstance.TryBecomePrimary())
+        {
+            if (SingleInstance.Send(command)) return;
+        }
 
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Log.Write("UI exception: " + e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Fatal: " + e.ExceptionObject);
-
         ApplicationConfiguration.Initialize();
-        App.Settings = Settings.Load();
+
+        App.WriteHostInfo();
+        App.ApplyStartup();
+        App.MigrateFromV1();
         App.Updater = new Updater();
-        Shell.SetAppMode(App.Dark);
+        App.Injector = new Injector();
 
-        var first = new MainForm(null);
-        first.RestoreSession(openPath);
-        first.Show();
+        var host = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, Opacity = 0, Size = new Size(1, 1), StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000) };
+        _ = host.Handle;
+        App.Host = host;
 
-        if (smokeDir == null)
+        App.Injector.Start();
+        SingleInstance.Listen(cmd => { try { host.BeginInvoke(() => Run(cmd)); } catch { } });
+
+        // kiểm tra cập nhật lúc mở và mỗi 6 giờ
+        _ = App.Updater.CheckAsync();
+        var updTimer = new System.Windows.Forms.Timer { Interval = 6 * 3600 * 1000 };
+        updTimer.Tick += (_, _) => _ = App.Updater.CheckAsync();
+        updTimer.Start();
+
+        // lần đầu cài / vừa lên bản mới → mở Cài đặt + What's new
+        bool newVersion = App.GetStr("SeenVersion") != App.Version;
+        if (App.SmokeDir == null)
         {
-            ShellIntegration.Apply(App.Settings.WinE, App.Settings.NewWindowAsTab, App.Settings.OpenFolders);
-            SingleInstance.Listen(path =>
-            {
-                var w = App.Current;
-                if (w != null && w.IsHandleCreated) w.BeginInvoke(() => (App.Current ?? w).OpenExternal(path));
-            });
+            if (_firstRun) command = "--settings";
+            else if (newVersion && command == "--background") command = "--whatsnew";
+            App.SetStr("SeenVersion", App.Version);
         }
-        // Chuẩn bị sẵn 1 cửa sổ ẩn để lần tách tab đầu tiên không bị khựng
-        var spareTimer = new System.Windows.Forms.Timer { Interval = 2500 };
-        spareTimer.Tick += (_, _) => { spareTimer.Stop(); spareTimer.Dispose(); App.PrepareSpare(); };
-        spareTimer.Start();
+        Log.Write($"HOST READY v{App.Version} command={command}");
+        if (command != "--background") host.BeginInvoke(() => Run(command));
 
-        Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, e) =>
+        if (App.SmokeDir != null)
         {
-            if (e.Category == Microsoft.Win32.UserPreferenceCategory.General && App.Settings.Theme == "system") App.Current?.BeginInvoke(App.ApplyTheme);
-        };
+            // tự kiểm tra khi build: chạy tối đa 4 phút rồi thoát
+            var t = new System.Windows.Forms.Timer { Interval = 240000 };
+            t.Tick += (_, _) => Application.ExitThread();
+            t.Start();
+        }
+
         Application.Run();
+        App.Injector.Stop();
+    }
+
+    /// Lệnh từ add-on trong Explorer / lần mở app thứ hai.
+    public static void Run(string command)
+    {
+        switch (command)
+        {
+            case "--settings": SettingsForm.Open(null); break;
+            case "--shortcuts": SettingsForm.Open("shortcuts"); break;
+            case "--whatsnew": SettingsForm.Open("whatsnew"); break;
+            case "--check-update": SettingsForm.Open("update"); break;
+            case "--quit": Quit(); break;
+        }
+    }
+
+    public static void Quit()
+    {
+        App.Injector.DetachAll();
+        App.Injector.Stop();
+        Application.ExitThread();
     }
 }
