@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MExplorer</title>
+<style>
+:root{
+  --chrome:#1F2126;--panel:#26292F;--line:#363A42;--hover:#2F333A;--stage:#2B2D31;
+  --text:#E8E9EC;--muted:#8D929C;--red:#E5383B;--warn:#F2B84B;--selected-bg:#3A2426;
+  --ease-out:cubic-bezier(.22,1,.36,1);--ease-spring:cubic-bezier(.34,1.56,.64,1);--t-fast:.12s;--t-med:.22s;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--chrome);color:var(--text);
+  font:13px/1.4 "Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+body{display:flex;flex-direction:column}
+:focus-visible{outline:2px solid var(--red);outline-offset:1px}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+button{font:inherit;color:inherit;cursor:pointer;
+  transition:background-color var(--t-fast) ease,border-color var(--t-fast) ease,color var(--t-fast) ease,
+  box-shadow var(--t-med) var(--ease-out),transform var(--t-med) var(--ease-out)}
+button:active{transform:scale(.95);transition-duration:.06s}
+
+/* ---------- Header = thanh tiêu đề + tab ---------- */
+.top{display:flex;align-items:stretch;gap:14px;padding:0 150px 0 14px;height:58px;border-bottom:1px solid var(--line);flex:0 0 auto;position:relative}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-icon{width:34px;height:34px;border-radius:8px;border:1.5px dashed #555A64;flex:0 0 auto}
+.brand-name{font-size:17px;font-weight:700;line-height:34px;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.brand-name .m{color:var(--red)} .brand-name .a{color:#fff}
+.latest{font-size:10.5px;font-weight:800;color:#2EB872;background:#2eb87224;padding:1px 7px;border-radius:20px;line-height:16px}
+.tabs{display:flex;align-items:flex-end;gap:2px;flex:1;min-width:0;position:relative;padding-top:14px}
+.tab{display:flex;align-items:center;gap:8px;height:36px;padding:0 8px 0 12px;min-width:90px;max-width:210px;flex:1 1 0;
+  border:0;background:none;color:var(--muted);border-radius:8px 8px 0 0;position:relative}
+.tab span{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab:hover{color:var(--text);background:var(--hover)}
+.tab.on{color:#fff;background:var(--panel)}
+.tab .x{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;opacity:0;border:0;background:none}
+.tab .x svg{width:12px;height:12px}
+.tab:hover .x,.tab.on .x{opacity:.7}.tab .x:hover{opacity:1;background:#454a54}
+.ink{position:absolute;bottom:0;z-index:1;height:2px;background:var(--red);border-radius:2px;transition:left var(--t-med) var(--ease-out),width var(--t-med) var(--ease-out)}
+.ibtn{width:32px;height:32px;border-radius:6px;border:1px solid transparent;background:none;display:grid;place-items:center;color:var(--muted);flex:0 0 auto}
+.ibtn:hover{border-color:var(--red);color:var(--text);transform:translateY(-1px)}
+.newtab{align-self:flex-end;margin-bottom:2px}
+.tools{display:flex;align-items:center;gap:6px}
+.upd.ok{color:#2EB872}
+.winbtns{position:absolute;right:0;top:0;height:58px;display:flex}
+.winbtns i{width:46px;display:grid;place-items:center;color:#fff}
+.winbtns svg{width:11px;height:11px;stroke-width:1.2}
+
+/* ---------- Thanh điều hướng ---------- */
+.nav{display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--panel);flex:0 0 auto}
+.addr{flex:1;display:flex;align-items:center;gap:2px;height:32px;padding:0 10px;background:var(--chrome);border:1px solid var(--line);border-radius:6px;min-width:0;overflow:hidden}
+.addr b{font-weight:500;padding:3px 6px;border-radius:4px;white-space:nowrap}.addr b:hover{background:var(--hover)}
+.addr svg{width:12px;height:12px;color:var(--muted)}
+.search{width:220px;display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;background:var(--chrome);border:1px solid var(--line);border-radius:6px;color:var(--muted)}
+.star.on{color:var(--warn)}.star.on svg{fill:var(--warn)}
+
+/* ---------- Thanh bookmark ---------- */
+.marks{display:flex;align-items:center;gap:4px;padding:5px 14px 6px;background:var(--panel);border-bottom:1px solid var(--line);flex:0 0 auto;overflow:hidden}
+.mark{display:flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:6px;border:0;background:none;color:var(--text);white-space:nowrap}
+.mark:hover{background:var(--hover);box-shadow:0 0 0 1px var(--red)}
+.mark svg{color:var(--warn);width:15px;height:15px}
+.mark.grp svg{color:var(--muted)}
+.sep{width:1px;height:16px;background:var(--line);margin:0 4px}
+
+/* ---------- Body ---------- */
+.body{flex:1;display:flex;min-height:0}
+.side{width:230px;background:var(--panel);border-right:1px solid var(--line);padding:8px 6px;overflow:auto;flex:0 0 auto}
+.side h4{margin:10px 8px 4px;font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.side h4:first-child{margin-top:2px}
+.li{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:6px;transition:box-shadow var(--t-med) var(--ease-out),background-color var(--t-fast)}
+.li:hover{box-shadow:0 0 0 1px var(--red)}
+.li.on{background:var(--selected-bg);box-shadow:0 0 0 1px var(--red)}
+.li svg{color:var(--warn)}.li.drive svg{color:#8FB6FF}
+.view{flex:1;background:var(--stage);display:flex;flex-direction:column;min-width:0;position:relative}
+.note{position:absolute;right:14px;bottom:10px;font-size:11px;color:var(--muted);border:1px dashed #555A64;padding:3px 9px;border-radius:20px;background:var(--stage)}
+.cols{display:grid;grid-template-columns:1fr 150px 130px 90px;padding:7px 16px;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line)}
+.rows{overflow:auto;padding:4px 8px}
+.row{display:grid;grid-template-columns:1fr 150px 130px 90px;align-items:center;height:28px;padding:0 8px;border-radius:5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.row>div:first-child{display:flex;align-items:center;gap:8px;color:var(--text);overflow:hidden;white-space:nowrap}
+.row:hover{background:var(--hover)}
+.row.on{background:var(--selected-bg);box-shadow:0 0 0 1px var(--red)}
+.row .fo{color:var(--warn)}.row .fi{color:#9AA0AA}
+
+.foot{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;border-top:1px solid var(--line);color:var(--muted);font-size:12px;flex:0 0 auto}
+.credit{color:#6B707A;font-size:11px;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<svg style="display:none">
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h5l2 2.5h8A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.3L3 16M3 21v-5h5"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+  <symbol id="drive" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M5 13l2-7h10l2 7M7 16h.01"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand">
+    <div class="brand-icon" title="Chỗ để logo (đang để trống)"></div>
+    <div class="brand-name"><span><span class="m">M</span><span class="a">Explorer</span></span><span class="latest">latest</span></div>
+  </div>
+  <div class="tabs" id="tabs"><i class="ink" id="ink"></i></div>
+  <div class="tools">
+    <button class="ibtn upd ok" title="Kiểm tra cập nhật · Đã là bản mới nhất" aria-label="Kiểm tra cập nhật"><svg><use href="#refresh"/></svg></button>
+    <button class="ibtn" title="Cài đặt" aria-label="Cài đặt"><svg><use href="#gear"/></svg></button>
+  </div>
+  <div class="winbtns">
+    <i><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></i>
+    <i><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9"/></svg></i>
+    <i><svg viewBox="0 0 12 12"><path d="M1 1l10 10M11 1L1 11"/></svg></i>
+  </div>
+</header>
+
+<div class="nav">
+  <button class="ibtn" title="Lùi (Alt+←)"><svg><use href="#left"/></svg></button>
+  <button class="ibtn" title="Tiến (Alt+→)"><svg><use href="#right"/></svg></button>
+  <button class="ibtn" title="Lên thư mục cha (Alt+↑)"><svg><use href="#up"/></svg></button>
+  <button class="ibtn" title="Tải lại (F5)"><svg><use href="#refresh"/></svg></button>
+  <div class="addr" id="addr"></div>
+  <button class="ibtn star on" id="star" title="Thêm / bỏ bookmark thư mục này (Ctrl+D)"><svg><use href="#star"/></svg></button>
+  <div class="search"><svg><use href="#search"/></svg>Tìm trong thư mục</div>
+</div>
+
+<div class="marks" id="marks"></div>
+
+<div class="body">
+  <aside class="side">
+    <h4>Truy cập nhanh</h4>
+    <div class="li"><svg><use href="#folder"/></svg>Desktop</div>
+    <div class="li"><svg><use href="#folder"/></svg>Downloads</div>
+    <div class="li"><svg><use href="#folder"/></svg>Documents</div>
+    <div class="li"><svg><use href="#folder"/></svg>Pictures</div>
+    <h4>This PC</h4>
+    <div class="li drive"><svg><use href="#drive"/></svg>Windows (C:)</div>
+    <div class="li drive on"><svg><use href="#drive"/></svg>Work (D:)</div>
+    <div class="li drive"><svg><use href="#drive"/></svg>Backup (E:)</div>
+  </aside>
+  <main class="view">
+    <div class="note">Vùng này là khung file thật của Windows (hình minh hoạ)</div>
+    <div class="cols"><div>Name</div><div>Date modified</div><div>Type</div><div>Size</div></div>
+    <div class="rows" id="rows"></div>
+  </main>
+</div>
+
+<footer class="foot"><span id="count"></span><span class="credit">Created by Mondiro</span></footer>
+
+<script>
+const use=n=>`<svg><use href="#${n}"/></svg>`;
+const marks=['Spine Projects','Cocos 2.1.3','Concept Art','Animation','3D Models','Export','Downloads'];
+const sample={
+  'Spine Projects':[['hero_idle',1],['boss_dragon',1],['fx_confetti',1],['hero.json',0,'Spine JSON','184 KB'],['hero.atlas',0,'ATLAS File','3 KB'],['hero.png',0,'PNG File','1,204 KB']],
+  'Concept Art':[['characters',1],['backgrounds',1],['moodboard.psd',0,'PSD File','48,220 KB'],['sketch_01.png',0,'PNG File','2,310 KB']],
+  'Downloads':[['ref_pack',1],['brushes.zip',0,'ZIP File','12,004 KB']]
+};
+let tabs=['Spine Projects','Concept Art','Downloads'],cur=0;
+const $=id=>document.getElementById(id);
+function draw(){
+  const box=$('tabs');box.querySelectorAll('.tab,.newtab').forEach(e=>e.remove());
+  tabs.forEach((t,i)=>{
+    const b=document.createElement('button');b.className='tab'+(i===cur?' on':'');b.title=t;
+    b.innerHTML=`<svg style="color:var(--warn)"><use href="#folder"/></svg><span>${t}</span><i class="x" title="Đóng tab (Ctrl+W)">${use('x')}</i>`;
+    b.onclick=e=>{if(e.target.closest('.x')){if(tabs.length>1){tabs.splice(i,1);cur=Math.min(cur,tabs.length-1);}}else cur=i;draw();};
+    box.appendChild(b);
+  });
+  const n=document.createElement('button');n.className='ibtn newtab';n.title='Tab mới (Ctrl+T)';n.innerHTML=use('plus');
+  n.onclick=()=>{tabs.push('Work (D:)');cur=tabs.length-1;draw();};box.appendChild(n);
+  const on=box.querySelector('.tab.on');$('ink').style.left=on.offsetLeft+'px';$('ink').style.width=on.offsetWidth+'px';
+  const name=tabs[cur];
+  $('addr').innerHTML=['This PC','Work (D:)',name].filter((v,i,a)=>a.indexOf(v)===i).map(p=>`<b>${p}</b>`).join(use('chev'));
+  $('star').classList.toggle('on',marks.includes(name));
+  const list=sample[name]||[['New folder',1]];
+  $('rows').innerHTML=list.map((r,i)=>`<div class="row${i===1?' on':''}"><div><svg class="${r[1]?'fo':'fi'}"><use href="#${r[1]?'folder':'file'}"/></svg>${r[0]}</div><div>28/11/2026 09:${10+i}</div><div>${r[1]?'File folder':r[2]}</div><div>${r[3]||''}</div></div>`).join('');
+  $('count').textContent=list.length+' mục · 1 mục đang chọn';
+}
+$('marks').innerHTML=marks.map((m,i)=>(i===5?'<i class="sep"></i>':'')+`<button class="mark" title="Bấm: mở · Chuột giữa: mở tab mới">${use('folder')}${m}</button>`).join('');
+$('marks').querySelectorAll('.mark').forEach((b,i)=>b.onclick=()=>{tabs[cur]=marks[i];draw();});
+draw();addEventListener('resize',draw);
+</script>
+</body>
+</html>
