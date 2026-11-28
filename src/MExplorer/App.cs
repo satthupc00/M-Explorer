@@ -14,7 +14,7 @@ public static class App
     public static string? SmokeDir;
     public static bool UpdateChecked;
     /// Cách gắn khung Explorer (dùng để thử nghiệm khi build): f = khung + cây thư mục, s = site, b = option trước Initialize
-    public static string Variant = "fs";
+    public static string Variant = "n";
     public static bool Probe;
     /// Cửa sổ dự phòng đã tạo sẵn giao diện (ẩn), dùng khi tách tab để hiện ra ngay.
     public static MainForm? Spare;

@@ -23,6 +23,8 @@ public sealed class Settings
     public bool NewWindowAsTab { get; set; } = true;
     /// Thư mục / ổ đĩa mở từ app khác (hoặc desktop) sẽ mở bằng MExplorer
     public bool OpenFolders { get; set; } = true;
+    /// Độ rộng cây thư mục bên trái (px ở 100%)
+    public int TreeWidth { get; set; } = 240;
 
     public static string FilePath => System.IO.Path.Combine(Log.Dir, "settings.json");
 

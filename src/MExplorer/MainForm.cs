@@ -11,6 +11,7 @@ namespace MExplorer;
 /// khung Explorer thật của tab đang mở được đặt đè lên đúng vùng "view" của giao diện.
 public sealed class MainForm : Form, IMessageFilter
 {
+    static Color SplitColor => App.Dark ? Color.FromArgb(0x26, 0x29, 0x2F) : Color.FromArgb(0xE3, 0xE6, 0xEB);
     static Color Chrome => App.Dark ? Color.FromArgb(0x1F, 0x21, 0x26) : Color.FromArgb(0xE9, 0xEB, 0xEF);
 
     readonly WebView2 _web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Chrome };
@@ -29,6 +30,9 @@ public sealed class MainForm : Form, IMessageFilter
     public int DropIndex { get; private set; } = -1;
     int _dropX = int.MinValue;
     public int TabCount => _tabs.Count;
+    readonly NavTree _nav = new();
+    readonly Panel _split = new() { Cursor = Cursors.SizeWE, Visible = false };
+    bool _splitDrag;
     // Lề của vùng hiển thị file, tính bằng px CSS (giao diện báo lại số chính xác khi sẵn sàng)
     double _insTop = 144, _insLeft = 0, _insRight = 0, _insBottom = 35;
     string _status = "";
@@ -47,6 +51,21 @@ public sealed class MainForm : Form, IMessageFilter
         else if (bounds == null) RestoreWindow(); else Bounds = bounds.Value;
 
         Controls.Add(_web);
+        Controls.Add(_nav.Host);
+        Controls.Add(_split);
+        _nav.Host.BringToFront(); _split.BringToFront();
+        _nav.Open += (p, newTab) => Go(p, newTab);
+        _split.BackColor = SplitColor;
+        _split.MouseDown += (_, e) => { if (e.Button == MouseButtons.Left) { _splitDrag = true; _split.Capture = true; } };
+        _split.MouseMove += (_, e) =>
+        {
+            if (!_splitDrag) return;
+            double k = DeviceDpi / 96.0;
+            var c = PointToClient(Cursor.Position);
+            _settings.TreeWidth = (int)Math.Clamp((c.X - _insLeft * k) / k, 120, Math.Max(160, ClientSize.Width / k - 300));
+            LayoutView();
+        };
+        _split.MouseUp += (_, _) => { if (_splitDrag) { _splitDrag = false; _split.Capture = false; _settings.Save(); } };
         Application.AddMessageFilter(this);
         if (!spare) App.Windows.Add(this);
 
@@ -103,6 +122,8 @@ public sealed class MainForm : Form, IMessageFilter
         BackColor = Chrome;
         _web.DefaultBackgroundColor = Chrome;
         foreach (var t in _tabs) t.ThemeChanged();
+        _nav.ApplyTheme();
+        _split.BackColor = SplitColor;
         Post(new { type = "theme", theme = App.Dark ? "dark" : "light" });
         PushState();
     }
@@ -201,6 +222,7 @@ public sealed class MainForm : Form, IMessageFilter
         _updater.Changed -= _onUpdater;
         Application.RemoveMessageFilter(this);
         App.Windows.Remove(this);
+        _nav.Dispose();
         foreach (var t in _tabs.ToList()) { t.Changed -= OnTabChanged; t.Dispose(); }
         _tabs.Clear();
         if (App.Windows.Count == 0) Application.ExitThread();
@@ -380,12 +402,23 @@ public sealed class MainForm : Form, IMessageFilter
         int x = (int)Math.Round(_insLeft * k), y = (int)Math.Round(_insTop * k);
         int w = c.Width - x - (int)Math.Round(_insRight * k), h = c.Height - y - (int)Math.Round(_insBottom * k);
         bool show = _webReady && !_overlay && w > 20 && h > 20 && WindowState != FormWindowState.Minimized;
+        // cây thư mục bên trái + thanh kéo đổi độ rộng + khung file
+        int tw = (int)Math.Round(Math.Clamp(_settings.TreeWidth, 120, 900) * k), sw = Math.Max(1, (int)Math.Round(3 * k));
+        if (w - tw - sw < 240 * k) tw = Math.Max(0, w - sw - (int)(240 * k));
         if (show)
         {
-            _active.Host.Bounds = new Rectangle(x, y, w, h);
+            _nav.Host.Bounds = new Rectangle(x, y, tw, h);
+            _split.Bounds = new Rectangle(x + tw, y, sw, h);
+            _active.Host.Bounds = new Rectangle(x + tw + sw, y, w - tw - sw, h);
+            _nav.Fit();
+            if (!_nav.Host.Visible) { _nav.Host.Visible = true; _split.Visible = true; _nav.Host.BringToFront(); _split.BringToFront(); }
             if (!_active.Host.Visible) { _active.Host.Visible = true; _active.Host.BringToFront(); }
         }
-        else if (_active.Host.Visible) _active.Host.Visible = false;
+        else
+        {
+            if (_active.Host.Visible) _active.Host.Visible = false;
+            if (_nav.Host.Visible) { _nav.Host.Visible = false; _split.Visible = false; }
+        }
     }
 
     // ------------------------------------------------------------------ tab
@@ -404,7 +437,7 @@ public sealed class MainForm : Form, IMessageFilter
     {
         if (IsDisposed) return;
         PushState();
-        if (t == _active) UpdateStatus();
+        if (t == _active) { UpdateStatus(); _nav.Sync(t.Path); }
     }
 
     void NewTab(string path) => AddTab(string.IsNullOrWhiteSpace(path) ? Shell.ThisPC : path, null, true);
@@ -414,7 +447,9 @@ public sealed class MainForm : Form, IMessageFilter
         if (_active != null && _active != t) _active.Host.Visible = false;
         _active = t;
         t.EnsureCreated();
+        _nav.EnsureCreated();
         LayoutView();
+        _nav.Sync(t.Path);
         t.Host.BringToFront();
         PushState();
         UpdateStatus();
@@ -807,7 +842,7 @@ public sealed class MainForm : Form, IMessageFilter
     {
         var (total, sel) = _active?.Counts() ?? (-2, 0);
         return $"tabs={_tabs.Count} created={_active?.Created} path={_active?.Path} title={_active?.Title} items={total} back={_active?.CanBack} fwd={_active?.CanForward} " +
-               $"marks={_settings.Bookmarks.Count} hostVisible={_active?.Host.Visible} host={_active?.Host.Bounds} windows={App.Windows.Count}";
+               $"marks={_settings.Bookmarks.Count} hostVisible={_active?.Host.Visible} host={_active?.Host.Bounds} windows={App.Windows.Count} tree={_nav.Selected()} treeHost={_nav.Host.Bounds}";
     }
 
     Bitmap SmokeShot(string label)
@@ -828,7 +863,7 @@ public sealed class MainForm : Form, IMessageFilter
         double cw = ClientSize.Width / k, ch = ClientSize.Height / k;
         Log.Write($"SMOKE pixels[{label}] " + string.Join(" ",
             Px("header", 200, 8), Px("nav", 5, 80), Px("side", 5, ch - 80), Px("footer", cw / 2, ch - 5),
-            Px("navPane", 40, ch - 60), Px("viewTopLeft", 320, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60)));
+            Px("navPane", 40, ch - 60), Px("treeTop", 60, 160), Px("viewTopLeft", 320, 150), Px("viewCenter", (230 + cw) / 2, (144 + ch) / 2), Px("viewBottomRight", cw - 30, ch - 60)));
         return bmp;
     }
 
@@ -918,5 +953,8 @@ public sealed class MainForm : Form, IMessageFilter
         var classes = new List<string>();
         if (_active != null) Shell.EnumChildWindows(_active.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
         Log.Write("SMOKE children=" + string.Join(",", classes.Distinct()));
+        classes.Clear();
+        if (_nav.Host.IsHandleCreated) Shell.EnumChildWindows(_nav.Host.Handle, (h, _) => { classes.Add(Shell.ClassName(h)); return true; }, IntPtr.Zero);
+        Log.Write("SMOKE treeChildren=" + string.Join(",", classes.Distinct()));
     }
 }

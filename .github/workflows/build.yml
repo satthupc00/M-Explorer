@@ -49,22 +49,12 @@ jobs:
           Set-ItemProperty -Path $key -Name 'DelegateExecute' -Value ''
           Set-ItemProperty -Path 'HKCU:\Software\Classes\Directory\shell' -Name '(default)' -Value 'open'
           "MARKER=$marker" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # Bật "Expand to open folder" như máy người dùng
+          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -Name 'NavPaneExpandToCurrentFolder' -Value 1 -Type DWord
           $p = Start-Process -FilePath publish\MExplorer.exe -ArgumentList '--smoke', "`"$dir`"", "`"$env:WINDIR`"" -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Host 'SMOKE TIMEOUT' }
           if (Test-Path "$dir\log.txt") { Get-Content "$dir\log.txt" } else { Write-Host 'no log' }
           if (-not (Select-String -Path "$dir\log.txt" -Pattern 'SMOKE done' -Quiet)) { throw 'Smoke test failed' }
-
-      - name: Probe Explorer embedding variants (info only)
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          foreach ($v in @('fs', 'f', 's', 'fsb', 'fb', 'n')) {
-            $d = Join-Path $PWD "probe-$v"
-            New-Item -ItemType Directory -Force $d | Out-Null
-            $p = Start-Process -FilePath publish\MExplorer.exe -ArgumentList '--smoke', "`"$d`"", '--probe', '--variant', $v, "`"$env:WINDIR`"" -PassThru
-            if (-not $p.WaitForExit(40000)) { $p.Kill() }
-            Get-Content "$d\log.txt" | Select-String -Pattern 'PROBE|children|GetPaneState|Navigate|NavFailed|NavPending|QueryService'
-          }
 
       - name: Check folder-open redirect (info only)
         continue-on-error: true
