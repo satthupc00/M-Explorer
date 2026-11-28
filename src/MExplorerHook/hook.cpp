@@ -37,6 +37,7 @@ static const wchar_t* INPUT_CLASS = L"MExplorerInput";
 static const wchar_t* K_FRAME = L"MxFrameProc";
 static const wchar_t* K_CHILD = L"MxChildProc";
 static const wchar_t* K_STATE = L"MxState";
+static const int TAB_H = 34;             // hàng tab (px ở 100%), nằm ngay dưới thanh tiêu đề gốc của Explorer
 static const int MARK_H = 30;            // hàng bookmark (px ở 100%)
 static const UINT WM_MX_SYNC = WM_APP + 0x4D1;
 static UINT WM_MX_CMD, WM_MX_DROPHINT, WM_MX_RELOAD, WM_MX_DETACH;
@@ -349,7 +350,8 @@ static bool Browse(Frame* f, PCIDLIST_ABSOLUTE pidl, UINT flags = SBSP_SAMEBROWS
 
 static Frame* State(HWND frame) { return (Frame*)GetPropW(frame, K_STATE); }
 static int CapH(HWND frame) { int v = (int)(INT_PTR)GetPropW(frame, L"MxCapH"); return v > 0 ? v : Scale(frame, 31); }
-static int BarH(HWND frame) { return CapH(frame) + Scale(frame, MARK_H); }
+static int TabH(HWND frame) { return Scale(frame, TAB_H); }
+static int BarH(HWND frame) { return Scale(frame, TAB_H + MARK_H); }
 
 static void Repaint(Frame* f) { if (f && f->bar) InvalidateRect(f->bar, nullptr, FALSE); }
 
@@ -520,13 +522,12 @@ static HFONT UiFont(HWND h, int px, int weight = FW_NORMAL, const wchar_t* face 
 static void Layout(Frame* f, HWND h, const RECT& rc)
 {
     HWND fr = f->hwnd;
-    int capH = CapH(fr), bw = Scale(h, 46), top = IsZoomed(fr) ? 0 : Scale(h, 1);
-    f->closeRc = { rc.right - bw, top, rc.right, capH };
-    f->maxRc = { rc.right - bw * 2, top, rc.right - bw, capH };
-    f->minRc = { rc.right - bw * 3, top, rc.right - bw * 2, capH };
-    int tabTop = max(Scale(h, 4), capH - Scale(h, 28));
+    int capH = TabH(fr);   // trong toạ độ của thanh: hàng tab ở trên, bookmark ở dưới
+    // 3 nút cửa sổ dùng của Windows (thanh tiêu đề gốc vẫn ở trên) → không tự vẽ
+    f->closeRc = f->maxRc = f->minRc = RECT{};
+    int tabTop = Scale(h, 6);
     f->logoRc = { Scale(h, 6), tabTop + Scale(h, 1), Scale(h, 38), capH - Scale(h, 2) };
-    int x0 = Scale(h, 44), avail = f->minRc.left - Scale(h, 44) - x0;
+    int x0 = Scale(h, 44), avail = rc.right - Scale(h, 50) - x0;
     int n = max(1, (int)f->tabs.size());
     int tw = min(Scale(h, 220), max(Scale(h, 56), (avail + (n - 1) * Scale(h, 8)) / n));
     f->tabRc.clear();
@@ -574,7 +575,7 @@ static void Paint(Frame* f, HWND h, HDC dc, const RECT& rc)
     bool act = GetActiveWindow() == fr || GetForegroundWindow() == fr;
     Palette p = Colors(act);
     Layout(f, h, rc);
-    int capH = CapH(fr);
+    int capH = TabH(fr);
     RECT strip = rc; strip.bottom = capH;
     HBRUSH b = CreateSolidBrush(p.strip); FillRect(dc, &strip, b); DeleteObject(b);
     RECT marks = rc; marks.top = capH;
@@ -718,7 +719,7 @@ static Hit HitTest(Frame* f, POINT p, int* idx)
     }
     for (int i = 0; i < (int)f->markRc.size(); i++) if (PtInRect(&f->markRc[i], p)) { *idx = i; return H_MARK; }
     if (f->moreRc.right > f->moreRc.left && PtInRect(&f->moreRc, p)) return H_MORE;
-    if (p.y >= CapH(f->hwnd)) return H_MARKBAR;
+    if (p.y >= TabH(f->hwnd)) return H_MARKBAR;
     return H_EMPTY;
 }
 
@@ -734,7 +735,8 @@ static HWND FrameStripAt(POINT screen, HWND exclude)
     HWND root = w ? GetAncestor(w, GA_ROOT) : nullptr;
     if (!root || root == exclude || !State(root)) return nullptr;
     POINT p = screen; ScreenToClient(root, &p);
-    return p.y >= 0 && p.y < CapH(root) + Scale(root, 6) ? root : nullptr;
+    int top = CapH(root);   // hàng tab nằm ngay dưới thanh tiêu đề gốc
+    return p.y >= top - Scale(root, 6) && p.y < top + TabH(root) + Scale(root, 6) ? root : nullptr;
 }
 
 static std::wstring InputBox(HWND owner, const wchar_t* title, const std::wstring& init);
@@ -882,7 +884,6 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
     {
         if (!f) return HTTRANSPARENT;
         POINT p = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }; ScreenToClient(h, &p);
-        if (!IsZoomed(f->hwnd) && p.y < Scale(h, 4) && !PtInRect(&f->closeRc, p) && !PtInRect(&f->maxRc, p) && !PtInRect(&f->minRc, p)) return HTTRANSPARENT; // viền trên: kéo giãn
         if (f->dragging) return HTCLIENT;
         int idx; Hit hit = HitTest(f, p, &idx);
         static int nlog = 0;
@@ -905,7 +906,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (f->dragging)
             {
                 RECT rc; GetClientRect(h, &rc);
-                int tearLimit = CapH(f->hwnd) + Scale(h, 40);
+                int tearLimit = TabH(f->hwnd) + Scale(h, 40);
                 if (!f->dragMark && (p.y > tearLimit || p.y < -Scale(h, 30) || p.x < -Scale(h, 30) || p.x > rc.right + Scale(h, 30)))
                 {
                     // tab bị kéo ra khỏi thanh: tách ra / gộp sang cửa sổ khác
@@ -1138,10 +1139,10 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     {
                         SetPropW(parent, L"MxCapH", (HANDLE)(INT_PTR)p->y);
                         Frame* f = State(parent);
-                        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, 0, pc.right, BarH(parent), SWP_NOACTIVATE);
+                        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, p->y, pc.right, BarH(parent), SWP_NOACTIVATE);
                     }
                 }
-                p->y += Scale(parent, MARK_H);
+                p->y += Scale(parent, TAB_H + MARK_H);
             }
             if (!(p->flags & SWP_NOSIZE))
             {
@@ -1278,9 +1279,9 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
             RECT rc; GetClientRect(f->bar, &rc);
             if (PtInRect(&rc, p))
             {
-                if (!IsZoomed(h) && p.y < Scale(h, 4) && r == HTTOP) return r;   // viền trên: kéo giãn cửa sổ
                 int idx;
                 if (f->dragging || HitTest(f, p, &idx) != H_EMPTY) return HTCLIENT;
+                if (p.y < TabH(h)) return HTCAPTION;   // chỗ trống trên hàng tab: kéo / double-click cửa sổ như Chrome
             }
         }
         return r;
@@ -1297,7 +1298,7 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SIZE:
     {
         LRESULT r = Def(m, w, l);
-        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, 0, LOWORD(l), BarH(h), SWP_NOACTIVATE);
+        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, CapH(h), LOWORD(l), BarH(h), SWP_NOACTIVATE);
         return r;
     }
     case WM_PAINT:
@@ -1392,7 +1393,7 @@ static void Attach(HWND frame)
         if (IsClass(c, L"UIRibbonCommandBarDock") && IsWindowVisible(c) && r.bottom > r.top && r.right > r.left) { SetPropW(frame, L"MxCapH", (HANDLE)(INT_PTR)r.top); break; }
     }
     RECT rc; GetClientRect(frame, &rc);
-    f->bar = CreateWindowExW(WS_EX_NOPARENTNOTIFY, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
+    f->bar = CreateWindowExW(WS_EX_NOPARENTNOTIFY, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, CapH(frame), rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
     Hook(frame, K_FRAME, FrameProc);
     SetWindowLongPtrW(frame, GWL_STYLE, GetWindowLongPtrW(frame, GWL_STYLE) | WS_CLIPCHILDREN);   // Explorer không vẽ đè lên thanh
     HookChildren(frame, f->bar);
