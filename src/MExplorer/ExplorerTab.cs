@@ -4,7 +4,7 @@ namespace MExplorer;
 
 /// Một tab = một khung Explorer thật của Windows (IExplorerBrowser) nằm trong 1 Panel.
 [ComVisible(true)]
-public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, IExplorerPaneVisibility, IDisposable
+public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, IExplorerPaneVisibility, ICommDlgBrowser, IDisposable
 {
     static int _nextId = 1;
     public int Id { get; } = _nextId++;
@@ -127,9 +127,9 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         if (_eb == null || !Host.IsHandleCreated) return;
         try
         {
-            ThemeTree();
             Shell.EnumChildWindows(Host.Handle, (h, _) => { Shell.SendMessage(h, 0x031A /*WM_THEMECHANGED*/, IntPtr.Zero, IntPtr.Zero); return true; }, IntPtr.Zero);
-            Refresh();
+            // mở lại đúng thư mục để khung file vẽ lại theo theme mới (lịch sử lùi/tiến giữ nguyên)
+            Navigate(Path, Title);
         }
         catch { }
     }
@@ -231,6 +231,11 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
     {
         ppvObject = IntPtr.Zero;
         if (App.SmokeDir != null && _seenServices.Add(guidService)) Log.Write($"QueryService {guidService} {riid}");
+        if (guidService == typeof(ICommDlgBrowser).GUID && riid == typeof(ICommDlgBrowser).GUID)
+        {
+            ppvObject = Marshal.GetComInterfaceForObject(this, typeof(ICommDlgBrowser));
+            return 0;
+        }
         if (guidService == Shell.SID_ExplorerPaneVisibility)
         {
             ppvObject = Marshal.GetComInterfaceForObject(this, typeof(IExplorerPaneVisibility));
@@ -238,6 +243,33 @@ public sealed class ExplorerTab : IExplorerBrowserEvents, IComServiceProvider, I
         }
         return unchecked((int)0x80004002); // E_NOINTERFACE
     }
+
+    // ---- ICommDlgBrowser: double-click / Enter vào thư mục thì đi vào ngay trong tab này ----
+    public int OnDefaultCommand(IntPtr ppshv)
+    {
+        try
+        {
+            var fv = View2();
+            if (fv == null || fv.GetSelection(0, out var p) != 0 || p == IntPtr.Zero) return 1;
+            var arr = (IShellItemArray)Marshal.GetObjectForIUnknown(p);
+            Marshal.Release(p);
+            if (arr.GetCount(out var n) != 0 || n != 1 || arr.GetItemAt(0, out var it) != 0) return 1;
+            // thư mục thật (kể cả ổ đĩa, thư mục đặc biệt); file zip để Windows tự xử lý như bình thường
+            if (it.GetAttributes(0x20000000 /*FOLDER*/ | 0x00400000 /*STREAM*/ | 0x00010000 /*LINK*/, out var a) != 0) return 1;
+            if ((a & 0x20000000) == 0 || (a & 0x00410000) != 0) return 1;
+            if (it.GetDisplayName(Shell.SIGDN_DESKTOPABSOLUTEPARSING, out var np) != 0 || np == IntPtr.Zero) return 1;
+            string path;
+            try { path = Marshal.PtrToStringUni(np) ?? ""; } finally { Marshal.FreeCoTaskMem(np); }
+            if (path.Length == 0) return 1;
+            // làm sau khi khung file xử lý xong sự kiện hiện tại
+            Host.BeginInvoke(() => Navigate(path));
+            return 0;
+        }
+        catch (Exception ex) { Log.Write("OnDefaultCommand: " + ex.Message); return 1; }
+    }
+
+    public int OnStateChange(IntPtr ppshv, uint uChange) => 0;
+    public int IncludeObject(IntPtr ppshv, IntPtr pidl) => 0;
 
     public int GetPaneState(ref Guid ep, out uint peps)
     {

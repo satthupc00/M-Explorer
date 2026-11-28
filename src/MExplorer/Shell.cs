@@ -98,6 +98,15 @@ public interface IComServiceProvider
     [PreserveSig] int QueryService(ref Guid guidService, ref Guid riid, out IntPtr ppvObject);
 }
 
+/// Khung file hỏi app trước khi "mở" 1 mục (double-click / Enter): app tự vào thư mục ngay trong tab.
+[ComImport, Guid("000214F1-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICommDlgBrowser
+{
+    [PreserveSig] int OnDefaultCommand(IntPtr ppshv);
+    [PreserveSig] int OnStateChange(IntPtr ppshv, uint uChange);
+    [PreserveSig] int IncludeObject(IntPtr ppshv, IntPtr pidl);
+}
+
 [ComImport, Guid("e07010ec-bc17-44c0-97b0-46c7c95b9edc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IExplorerPaneVisibility
 {
