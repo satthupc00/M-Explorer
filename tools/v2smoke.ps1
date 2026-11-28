@@ -1,0 +1,111 @@
+# Tự kiểm tra MExplorer 2 trên Explorer thật (chạy trên máy build Windows Server 2022 ≈ Windows 10).
+param([string]$Exe, [string]$Dir)
+$ErrorActionPreference = 'Continue'
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Collections.Generic;
+public static class W {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessage(string s);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  public static List<IntPtr> Frames() {
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == "CabinetWClass" && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
+    return list;
+  }
+}
+"@
+$CMD = [W]::RegisterWindowMessage('MExplorer.Cmd')
+$hookLog = Join-Path $env:APPDATA 'MExplorer\hook.log'
+$script:fail = @()
+
+function Shot([IntPtr]$h, [string]$label) {
+  [W]::ShowWindow($h, 9) | Out-Null
+  [W]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x3) | Out-Null
+  [W]::SetForegroundWindow($h) | Out-Null
+  Start-Sleep -Milliseconds 900
+  $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
+  $w = $r.R - $r.L; $hh = [Math]::Min(330, $r.B - $r.T)
+  $bmp = New-Object System.Drawing.Bitmap $w, $hh
+  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size); $g.Dispose()
+  $sw = 900; $sh = [int]($hh * $sw / $w)
+  $small = New-Object System.Drawing.Bitmap $bmp, $sw, $sh
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+  $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 60L
+  $ms = New-Object System.IO.MemoryStream; $small.Save($ms, $codec, $ep)
+  Write-Host "-----IMG $label BEGIN-----"
+  Write-Host ([Convert]::ToBase64String($ms.ToArray()))
+  Write-Host "-----IMG $label END-----"
+  [W]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x3) | Out-Null
+}
+function Cmd([IntPtr]$h, [int]$c, [int]$arg = 0) { [W]::PostMessage($h, $CMD, [IntPtr]$c, [IntPtr]$arg) | Out-Null; Start-Sleep -Milliseconds 1800 }
+function LastState() { if (Test-Path $hookLog) { (Get-Content $hookLog | Select-String 'STATE' | Select-Object -Last 1).Line } else { '' } }
+function Tabs([string]$line) { if ($line -match 'tabs=\[(.*)\]') { if ($Matches[1] -eq '') { 0 } else { ($Matches[1] -split ' \| ').Count } } else { -1 } }
+function Check([bool]$ok, [string]$what) { if ($ok) { Write-Host "OK   $what" } else { Write-Host "FAIL $what"; $script:fail += $what } }
+
+# 1. chạy app nền (gắn add-on vào Explorer)
+New-Item -ItemType Directory -Force $Dir | Out-Null
+$hostProc = Start-Process -FilePath $Exe -ArgumentList '--background', '--smoke', "`"$Dir`"" -PassThru
+for ($i = 0; $i -lt 40 -and -not ((Test-Path "$Dir\log.txt") -and (Select-String -Path "$Dir\log.txt" -Pattern 'HOST READY' -Quiet)); $i++) { Start-Sleep -Milliseconds 500 }
+Get-Content "$Dir\log.txt" -ErrorAction SilentlyContinue
+
+# 2. mở Explorer
+Start-Process explorer.exe -ArgumentList 'C:\Windows'
+$h = [IntPtr]::Zero
+for ($i = 0; $i -lt 30 -and $h -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 500; $f = [W]::Frames(); if ($f.Count) { $h = $f[0] } }
+if ($h -eq [IntPtr]::Zero) { throw 'no explorer window' }
+[W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1100, 700, 0x4) | Out-Null
+Start-Sleep -Seconds 3
+$s = LastState; Write-Host $s
+Check ((Tabs $s) -eq 1) 'gắn thanh tab vào cửa sổ Explorer (1 tab)'
+
+# 3. tab mới + quay lại tab đầu
+Cmd $h 1; $s = LastState; Write-Host $s; Check ((Tabs $s) -eq 2) 'Ctrl+T: tab mới'
+Cmd $h 6 0; $s = LastState; Write-Host $s; Check ($s -match 'tabs=\[Windows\*') 'bấm tab 1: quay về thư mục Windows'
+
+# 4. mở cửa sổ Explorer thứ 2 → tự gộp thành tab
+Start-Process explorer.exe -ArgumentList 'C:\Users'
+Start-Sleep -Seconds 5
+$frames = [W]::Frames(); $s = LastState; Write-Host "frames=$($frames.Count) $s"
+Check ($frames.Count -eq 1) 'cửa sổ Explorer mới tự gộp (chỉ còn 1 cửa sổ)'
+Check ((Tabs $s) -eq 3 -and $s -match 'Users\*') 'cửa sổ mới thành tab thứ 3 và đang được chọn'
+
+# 5. bookmark
+Cmd $h 4; $s = LastState; Write-Host $s
+$bm = Join-Path $env:APPDATA 'MExplorer\bookmarks.txt'
+Check ((Test-Path $bm) -and ((Get-Content $bm -Raw) -match 'Users')) 'Ctrl+D: thêm bookmark vào file'
+Shot $h 'tabs'
+
+# 6. tách tab ra cửa sổ mới rồi gộp lại
+Cmd $h 8; Start-Sleep -Seconds 3
+$frames = [W]::Frames(); Write-Host "after tear frames=$($frames.Count)"; Write-Host (LastState)
+Check ($frames.Count -eq 2) 'tách tab ra cửa sổ riêng'
+$other = $frames | Where-Object { $_ -ne $h } | Select-Object -First 1
+if ($other) { Shot $other 'torn'; Cmd $other 9; Start-Sleep -Seconds 2 }
+$frames = [W]::Frames(); $s = LastState; Write-Host "after merge frames=$($frames.Count) $s"
+Check ($frames.Count -eq 1 -and (Tabs $s) -eq 3) 'gộp tab trở lại cửa sổ chính'
+
+# 7. đóng tab
+Cmd $h 2; $s = LastState; Write-Host $s; Check ((Tabs $s) -eq 2) 'Ctrl+W: đóng tab'
+[W]::ShowWindow($h, 3) | Out-Null; Start-Sleep -Seconds 2
+Shot $h 'maximized'
+
+Write-Host '----- hook.log -----'
+if (Test-Path $hookLog) { Get-Content $hookLog | Select-Object -Last 60 }
+Write-Host '----- host log -----'
+Get-Content "$Dir\log.txt" -ErrorAction SilentlyContinue | Select-Object -Last 20
+Stop-Process -Id $hostProc.Id -Force -ErrorAction SilentlyContinue
+if ($script:fail.Count) { Write-Host "V2 SMOKE FAILED: $($script:fail -join '; ')"; exit 1 }
+Write-Host 'V2 SMOKE OK'
