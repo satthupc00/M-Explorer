@@ -95,7 +95,9 @@ $frames = [W]::Frames(); Write-Host "after tear frames=$($frames.Count)"; Write-
 Check ($frames.Count -eq 2) 'tách tab ra cửa sổ riêng'
 $other = $frames | Where-Object { $_ -ne $h } | Select-Object -First 1
 if ($other) { Shot $other 'torn'; Cmd $other 9; Start-Sleep -Seconds 2 }
-$frames = [W]::Frames(); $s = LastState; Write-Host "after merge frames=$($frames.Count) $s"
+$frames = [W]::Frames()
+$s = (Get-Content $hookLog | Select-String 'STATE addtab' | Select-Object -Last 1).Line
+Write-Host "after merge frames=$($frames.Count) $s"
 Check ($frames.Count -eq 1 -and (Tabs $s) -eq 3) 'gộp tab trở lại cửa sổ chính'
 
 # 7. đóng tab
