@@ -178,6 +178,18 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (bar) SetWindowPos(bar, HWND_TOP, 0, 0, LOWORD(l), BarH(h), SWP_NOACTIVATE);
         return r;
     }
+    case WM_PAINT:
+    case WM_NCPAINT:
+    case WM_NCACTIVATE:
+    case WM_ACTIVATE:
+    case WM_DWMCOMPOSITIONCHANGED:
+    {
+        // Explorer tự vẽ tiêu đề lên vùng này → vẽ lại hàng tab ngay sau đó
+        LRESULT r = Def(m, w, l);
+        HWND bar = (HWND)GetPropW(h, L"MxBar");
+        if (bar) RedrawWindow(bar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+        return r;
+    }
     case WM_PARENTNOTIFY:
         if (LOWORD(w) == WM_CREATE) { HookChildren(h); }
         break;
@@ -221,6 +233,10 @@ static void Attach(HWND frame)
     HWND bar = CreateWindowExW(0, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
     SetPropW(frame, L"MxBar", bar);
     Hook(frame, K_FRAME, FrameProc);
+    // để Explorer không vẽ đè lên thanh của mình
+    LONG_PTR st = GetWindowLongPtrW(frame, GWL_STYLE);
+    Log(L"frame style=0x%08llX exstyle=0x%08llX", (long long)st, (long long)GetWindowLongPtrW(frame, GWL_EXSTYLE));
+    SetWindowLongPtrW(frame, GWL_STYLE, st | WS_CLIPCHILDREN);
     HookChildren(frame);
     Relayout(frame);
     SetWindowPos(bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
