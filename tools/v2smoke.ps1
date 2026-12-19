@@ -161,7 +161,6 @@ Click ($bw - 69) 15
 Start-Sleep -Milliseconds 800
 $zoomed = [W]::IsZoomed($h); Write-Host "after max click zoomed=$zoomed"
 Check $zoomed 'chuột: nút phóng to'
-Shot $h 'compact-max'
 RefreshBar; $bw = $br.R - $br.L
 Click ($bw - 69) 12
 Start-Sleep -Milliseconds 800
