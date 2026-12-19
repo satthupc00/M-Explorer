@@ -40,12 +40,14 @@ $CMD = [W]::RegisterWindowMessage('MExplorer.Cmd')
 $hookLog = Join-Path $env:APPDATA 'MExplorer\hook.log'
 $script:fail = @()
 
-function Shot([IntPtr]$h, [string]$label) {
+function Shot([IntPtr]$h, [string]$label, [switch]$NoFocus) {
   if (-not ([W]::Frames() -contains $h)) { Write-Host "(skip screenshot ${label} - window closed)"; return }
-  [W]::ShowWindow($h, 9) | Out-Null
-  [W]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x3) | Out-Null
-  [W]::SetForegroundWindow($h) | Out-Null
-  Start-Sleep -Milliseconds 900
+  if (-not $NoFocus) {
+    [W]::ShowWindow($h, 9) | Out-Null
+    [W]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x3) | Out-Null
+    [W]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Milliseconds 900
+  }
   $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null
   $w = $r.R - $r.L; $hh = [Math]::Min(330, $r.B - $r.T)
   $bmp = New-Object System.Drawing.Bitmap $w, $hh
@@ -59,7 +61,7 @@ function Shot([IntPtr]$h, [string]$label) {
   Write-Host "-----IMG $label BEGIN-----"
   Write-Host ([Convert]::ToBase64String($ms.ToArray()))
   Write-Host "-----IMG $label END-----"
-  [W]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x3) | Out-Null
+  if (-not $NoFocus) { [W]::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 0x3) | Out-Null }
 }
 function Cmd([IntPtr]$h, [int]$c, [int]$arg = 0) { [W]::PostMessage($h, $CMD, [IntPtr]$c, [IntPtr]$arg) | Out-Null; Start-Sleep -Milliseconds 1800 }
 function LastState() { if (Test-Path $hookLog) { (Get-Content $hookLog | Select-String 'STATE' | Select-Object -Last 1).Line } else { '' } }
@@ -201,7 +203,7 @@ if ($torn) {
   $tb = New-Object W+RECT; [W]::GetWindowRect($tbar, [ref]$tb) | Out-Null
   RefreshBar
   $g0 = (Get-Content $hookLog | Select-String 'ghost at').Count
-  DragHold ($tb.L + 100) ($tb.T + 16) ($br.L + 200) ($br.T + 16) { Start-Sleep -Milliseconds 200; Shot $h 'ghost-tab' }
+  DragHold ($tb.L + 100) ($tb.T + 16) ($br.L + 200) ($br.T + 16) { Start-Sleep -Milliseconds 200; Shot $h 'ghost-tab' -NoFocus }
   Start-Sleep -Seconds 1
   $frames = [W]::Frames()
   $s = (Get-Content $hookLog | Select-String 'STATE addtab' | Select-Object -Last 1).Line
