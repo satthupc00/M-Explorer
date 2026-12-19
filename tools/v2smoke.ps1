@@ -28,6 +28,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   public static string ClassAt(int x, int y) { var p = new PT { X = x, Y = y }; var h = WindowFromPoint(p); var sb = new StringBuilder(64); GetClassName(h, sb, 64); return sb.ToString(); }
   public static bool MenuOpen() { bool f = false; EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == "#32768" && IsWindowVisible(h)) f = true; return true; }, IntPtr.Zero); return f; }
+  public static bool ClassVisible(string cls) { bool f = false; EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == cls && IsWindowVisible(h)) f = true; return true; }, IntPtr.Zero); return f; }
   public static List<IntPtr> Frames() {
     var list = new List<IntPtr>();
     EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == "CabinetWClass" && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero);
@@ -139,10 +140,29 @@ function FirstTab([string]$line) { if ($line -match 'tabs=\[(.*)\]') { (($Matche
 $first = FirstTab (LastState)
 Drag 100 18 400 18
 $s = LastState; Write-Host "drag: first before=$first after=$(FirstTab $s) $s"; Check ((FirstTab $s) -ne $first -and $first -ne '') 'chuột: kéo tab đổi chỗ'
-Drag 120 18 300 320
+# kéo tab ra ngoài: giữa chừng phải có ảnh thu nhỏ đi theo chuột, thả ra thì cửa sổ mới hiện ngay chỗ thả
+function DragHold([int]$x0, [int]$y0, [int]$x1, [int]$y1, [scriptblock]$mid) {
+  [W]::SetCursorPos($x0, $y0) | Out-Null; Start-Sleep -Milliseconds 150
+  [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100
+  for ($k = 1; $k -le 30; $k++) { [W]::SetCursorPos($x0 + ($x1 - $x0) * $k / 30, $y0 + ($y1 - $y0) * $k / 30) | Out-Null; Start-Sleep -Milliseconds 25 }
+  Start-Sleep -Milliseconds 300
+  & $mid
+  [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 1500
+}
+$dropX = $br.L + 300; $dropY = $br.T + 320
+DragHold ($br.L + 120) ($br.T + 18) $dropX $dropY { $script:pv = [W]::ClassVisible('MExplorerPreview') }
+Write-Host "preview visible while dragging out=$script:pv"
+Check $script:pv 'chuột: kéo tab ra ngoài có ảnh thu nhỏ đi theo'
 Start-Sleep -Seconds 2
 $frames = [W]::Frames(); Write-Host "after mouse tear frames=$($frames.Count) $(LastState)"
 Check ($frames.Count -eq 2) 'chuột: kéo tab ra ngoài thành cửa sổ riêng'
+Check (-not [W]::ClassVisible('MExplorerPreview')) 'ảnh thu nhỏ biến mất sau khi thả'
+$torn = $frames | Where-Object { $_ -ne $h } | Select-Object -First 1
+if ($torn) {
+  $tr = New-Object W+RECT; [W]::GetWindowRect($torn, [ref]$tr) | Out-Null
+  Write-Host "torn window at ($($tr.L),$($tr.T)) drop=($dropX,$dropY)"
+  Check ($tr.L -le $dropX -and $tr.L -gt $dropX - 320 -and $tr.T -le $dropY -and $tr.T -gt $dropY - 80) 'cửa sổ tách ra hiện đúng chỗ thả chuột'
+}
 [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 500
 Click 22 18
 $menu = [W]::MenuOpen(); Write-Host "logo menu open=$menu"
@@ -172,6 +192,24 @@ Drag ($bw - 220) 14 ($bw - 120) 74
 $r1 = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r1) | Out-Null
 Write-Host "window moved from ($($r0.L),$($r0.T)) to ($($r1.L),$($r1.T))"
 Check (($r1.L - $r0.L) -gt 50 -and ($r1.T - $r0.T) -gt 30) 'chuột: kéo chỗ trống trên hàng tab để di chuyển cửa sổ'
+
+# 10. kéo tab của cửa sổ kia thả vào hàng tab cửa sổ chính → gộp (có tab "ma" chen vào lúc rê)
+if ($torn) {
+  [W]::SetWindowPos($torn, [IntPtr]::Zero, 650, 420, 800, 500, 0x4) | Out-Null
+  [W]::SetForegroundWindow($torn) | Out-Null; Start-Sleep -Milliseconds 800
+  $tbar = [W]::FindWindowEx($torn, [IntPtr]::Zero, 'MExplorerBar', $null)
+  $tb = New-Object W+RECT; [W]::GetWindowRect($tbar, [ref]$tb) | Out-Null
+  RefreshBar
+  $g0 = (Get-Content $hookLog | Select-String 'ghost at').Count
+  DragHold ($tb.L + 100) ($tb.T + 16) ($br.L + 200) ($br.T + 16) { Start-Sleep -Milliseconds 200; Shot $h 'ghost-tab' }
+  Start-Sleep -Seconds 1
+  $frames = [W]::Frames()
+  $s = (Get-Content $hookLog | Select-String 'STATE addtab' | Select-Object -Last 1).Line
+  $g1 = (Get-Content $hookLog | Select-String 'ghost at').Count
+  Write-Host "after mouse merge frames=$($frames.Count) ghosts=$($g1 - $g0) $s"
+  Check ($g1 -gt $g0) 'chuột: rê tab qua hàng tab cửa sổ khác hiện tab "ma"'
+  Check ($frames.Count -eq 1) 'chuột: thả tab vào hàng tab cửa sổ khác để gộp'
+}
 
 Write-Host '----- hook.log -----'
 if (Test-Path $hookLog) { Get-Content $hookLog | Select-Object -Last 90 }

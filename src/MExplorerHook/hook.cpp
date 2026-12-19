@@ -21,6 +21,8 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cwchar>
 using std::min;
@@ -47,6 +49,12 @@ static ULONG_PTR g_gdipToken = 0;
 
 static std::mutex g_mx;                  // bảo vệ g_bookmarks
 static const ULONG_PTR COPY_ADDTAB = 0x4D584154;   // 'MXAT': gửi 1 tab sang cửa sổ khác (kể cả khác tiến trình)
+static const ULONG_PTR COPY_HINT = 0x4D584854;     // 'MXHT': tab đang rê ngang qua hàng tab của cửa sổ khác (x màn hình + tên)
+static const wchar_t* PREVIEW_CLASS = L"MExplorerPreview";
+static const float NO_X = -1e9f;
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x2
+#endif
 
 struct Bookmark { std::wstring name, path; HICON icon = nullptr; };
 static std::vector<Bookmark> g_bookmarks;
@@ -282,7 +290,7 @@ static void BroadcastReload()
 
 // ======================================================================= trạng thái mỗi cửa sổ
 
-struct Tab { PIDLIST_ABSOLUTE pidl = nullptr; std::wstring title; HICON icon = nullptr; };
+struct Tab { PIDLIST_ABSOLUTE pidl = nullptr; std::wstring title; HICON icon = nullptr; float ax = NO_X; /* vị trí đang vẽ (trượt dần tới chỗ đúng) */ };
 
 enum Hit { H_NONE, H_LOGO, H_TAB, H_TABX, H_NEW, H_MIN, H_MAX, H_CLOSE, H_MARK, H_MORE, H_MARKBAR, H_EMPTY };
 
@@ -306,6 +314,13 @@ struct Frame
     bool pulse = false;
     IShellBrowser* sb = nullptr;
     POINT tearPos = { -1, -1 };
+    // hiệu ứng kéo giống Clover
+    HWND preview = nullptr;          // ảnh thu nhỏ mờ đi theo chuột
+    POINT previewOff{};
+    std::wstring ghostTitle;         // tab "ma" của cửa sổ khác đang rê vào
+    RECT ghostRc{}; float ghostAx = NO_X;
+    int tabX0 = 0, tabStep = 1;
+    bool animating = false;
 };
 
 static IShellBrowser* SB(Frame* f)
@@ -458,10 +473,27 @@ static void SendTabTo(Frame* f, int i, HWND target, int index)
     else RemoveTab(f, i, false);
 }
 
-// tách tab i ra cửa sổ Explorer mới tại vị trí pt (màn hình)
+// cửa sổ mới tách ra được đặt đúng chỗ thả chuột ngay lúc nó vừa hiện (trước khi kịp vẽ ở chỗ mặc định)
+static HWINEVENTHOOK g_tearHook = nullptr;
+static std::atomic<DWORD> g_tearUntil{ 0 };
+static std::atomic<LONG> g_tearX{ 0 }, g_tearY{ 0 };
+static HWND g_tearSrc = nullptr;
+static void CALLBACK TearShowProc(HWINEVENTHOOK, DWORD, HWND hwnd, LONG obj, LONG child, DWORD, DWORD)
+{
+    if (obj != OBJID_WINDOW || child != CHILDID_SELF || !hwnd || hwnd == g_tearSrc) return;
+    DWORD until = g_tearUntil;
+    if (!until || GetTickCount() > until || !IsClass(hwnd, L"CabinetWClass") || State(hwnd)) return;
+    g_tearUntil = 0;
+    if (!IsZoomed(hwnd)) SetWindowPos(hwnd, nullptr, g_tearX, g_tearY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// tách tab i ra cửa sổ Explorer mới, góc trên trái đặt tại pt (màn hình)
 static void TearTab(Frame* f, int i, POINT pt)
 {
     if (i < 0 || i >= (int)f->tabs.size() || f->tabs.size() < 2) return;
+    g_tearX = pt.x; g_tearY = pt.y; g_tearSrc = f->hwnd; g_tearUntil = GetTickCount() + 6000;
+    if (!g_tearHook) g_tearHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, g_inst, TearShowProc, GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
+    if (f->bar) SetTimer(f->bar, 3, 7000, nullptr);   // gỡ hook sau đó
     PIDLIST_ABSOLUTE copy = ILClone(f->tabs[i].pidl);
     // cửa sổ sắp mở ra (có thể ở tiến trình khác) đọc mấy giá trị này: không tự gộp, đặt vào chỗ thả chuột
     SetPropW(f->hwnd, L"MxNoMerge", (HANDLE)(INT_PTR)(GetTickCount() + 6000));
@@ -546,15 +578,24 @@ static void Layout(Frame* f, HWND h, const RECT& rc)
     }
     f->logoRc = { Scale(h, 6), tabTop + Scale(h, 1), Scale(h, 38), capH - Scale(h, 2) };
     int x0 = Scale(h, 44), avail = right - x0;
-    int n = max(1, (int)f->tabs.size());
+    int nt = (int)f->tabs.size();
+    bool ghost = f->dropHint >= 0;
+    bool hideDrag = f->dragging && f->torn && !f->dragMark && nt > 1 && f->dragIdx >= 0 && f->dragIdx < nt;   // tab đang kéo ra ngoài: chừa chỗ trống khép lại
+    int n = max(1, nt + (ghost ? 1 : 0) - (hideDrag ? 1 : 0));
     int tw = min(Scale(h, 220), max(Scale(h, 56), (avail + (n - 1) * Scale(h, 8)) / n));
+    int step = tw - Scale(h, 8);
+    f->tabX0 = x0; f->tabStep = max(1, step);
     f->tabRc.clear();
-    for (int i = 0; i < (int)f->tabs.size(); i++)
+    int slot = 0, gh = min(f->dropHint, nt);
+    auto slotRc = [&](int k) { int x = x0 + k * step; return RECT{ x, tabTop, x + tw, capH }; };
+    for (int i = 0; i < nt; i++)
     {
-        int x = x0 + i * (tw - Scale(h, 8));
-        f->tabRc.push_back({ x, tabTop, x + tw, capH });
+        if (ghost && slot == gh) f->ghostRc = slotRc(slot++);
+        if (hideDrag && i == f->dragIdx) { RECT r = slotRc(slot); r.right = r.left; f->tabRc.push_back(r); continue; }
+        f->tabRc.push_back(slotRc(slot++));
     }
-    int nx = f->tabRc.empty() ? x0 : f->tabRc.back().right + Scale(h, 4);
+    if (ghost && gh >= nt) f->ghostRc = slotRc(slot++);
+    int nx = slot == 0 ? x0 : x0 + (slot - 1) * step + tw + Scale(h, 4);
     int nb = Scale(h, 28);
     f->newRc = { nx, tabTop + (capH - tabTop - nb) / 2, nx + nb, tabTop + (capH - tabTop - nb) / 2 + nb };
     // bookmark
@@ -622,9 +663,27 @@ static void Paint(Frame* f, HWND h, HDC dc, const RECT& rc)
     }
 
     // tab: không chọn trước, tab đang chọn vẽ sau cùng (đè lên)
+    // vị trí trượt: tab mới hiện ngay chỗ của nó, tab khác trượt dần tới chỗ mới
+    for (int i = 0; i < (int)f->tabs.size(); i++)
+    {
+        float t = (float)f->tabRc[i].left;
+        if (f->tabs[i].ax == NO_X) f->tabs[i].ax = t;
+    }
+    bool need = false;
+    for (int i = 0; i < (int)f->tabs.size(); i++)
+        if (fabsf(f->tabs[i].ax - f->tabRc[i].left) > 0.5f && !(f->dragging && !f->dragMark && i == f->dragIdx)) need = true;
+    if (f->dropHint >= 0)
+    {
+        if (f->ghostAx == NO_X) f->ghostAx = (float)f->ghostRc.left;
+        if (fabsf(f->ghostAx - f->ghostRc.left) > 0.5f) need = true;
+    }
+    if (need && !f->animating) { f->animating = true; SetTimer(h, 2, 15, nullptr); }
     auto drawTab = [&](int i, int dx, bool lifted)
     {
-        RECT r = f->tabRc[i]; OffsetRect(&r, dx, 0);
+        if (f->tabRc[i].right <= f->tabRc[i].left) return;   // tab đang được kéo ra ngoài
+        RECT r = f->tabRc[i];
+        if (!lifted) dx = (int)lroundf(f->tabs[i].ax) - r.left;
+        OffsetRect(&r, dx, 0);
         bool on = i == f->active;
         COLORREF c = on ? p.tabOn : (f->hover == H_TAB && f->hoverIdx == i ? p.tabHover : p.tabOff);
         FillTrap(g, r, slope, rad, c, lifted ? RGB(0xE5, 0x38, 0x3B) : CLR_INVALID);
@@ -648,12 +707,16 @@ static void Paint(Frame* f, HWND h, HDC dc, const RECT& rc)
     for (int i = 0; i < (int)f->tabs.size(); i++) if (i != f->active && !(f->dragging && !f->dragMark && i == f->dragIdx)) drawTab(i, 0, false);
     if (f->active >= 0 && f->active < (int)f->tabs.size() && !(f->dragging && !f->dragMark && f->active == f->dragIdx)) drawTab(f->active, 0, false);
     if (f->dragging && !f->dragMark && !f->torn && f->dragIdx >= 0 && f->dragIdx < (int)f->tabs.size()) drawTab(f->dragIdx, f->dragDx, true);
-    // vạch chèn khi tab từ cửa sổ khác rê vào
+    // tab "ma": tab từ cửa sổ khác đang rê vào, các tab khác dạt ra chừa chỗ
     if (f->dropHint >= 0)
     {
-        int x = f->dropHint < (int)f->tabRc.size() ? f->tabRc[f->dropHint].left + slope / 2 : (f->tabRc.empty() ? Scale(h, 44) : f->tabRc.back().right - slope / 2);
-        RECT cr = { x - Scale(h, 1), f->logoRc.top, x + Scale(h, 2), capH };
-        HBRUSH rb = CreateSolidBrush(RGB(0xE5, 0x38, 0x3B)); FillRect(dc, &cr, rb); DeleteObject(rb);
+        RECT r = f->ghostRc; OffsetRect(&r, (int)lroundf(f->ghostAx) - r.left, 0);
+        FillTrap(g, r, slope, rad, p.tabOn, RGB(0xE5, 0x38, 0x3B));
+        int ix = r.left + slope + Scale(h, 8), iy = r.top + (r.bottom - r.top - is) / 2;
+        DrawIconEx(dc, ix, iy, FolderIcon(), is, is, 0, nullptr, DI_NORMAL);
+        RECT tr = { ix + is + Scale(h, 7), r.top, r.right - slope - Scale(h, 8), r.bottom };
+        SetTextColor(dc, p.text);
+        DrawTextW(dc, f->ghostTitle.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     // nút tab mới
     if (f->hover == H_NEW) { Gdiplus::SolidBrush hb(GC(p.btnHover)); g.FillEllipse(&hb, (float)f->newRc.left, (float)f->newRc.top, (float)(f->newRc.right - f->newRc.left), (float)(f->newRc.bottom - f->newRc.top)); }
@@ -744,14 +807,28 @@ static Hit HitTest(Frame* f, POINT p, int* idx)
 
 static int InsertIndexAt(Frame* f, int x)
 {
-    for (int i = 0; i < (int)f->tabRc.size(); i++) if (x < (f->tabRc[i].left + f->tabRc[i].right) / 2) return i;
-    return (int)f->tabRc.size();
+    int k = (x - f->tabX0) / f->tabStep;
+    return max(0, min(k, (int)f->tabs.size()));
 }
+
+static bool Cloaked(HWND h) { DWORD c = 0; return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &c, sizeof(c))) && c; }
 
 static HWND FrameStripAt(POINT screen, HWND exclude)
 {
     HWND w = WindowFromPoint(screen);
     HWND root = w ? GetAncestor(w, GA_ROOT) : nullptr;
+    if (root && root == exclude)
+    {
+        // cửa sổ đang kéo tab nằm đè lên: tìm cửa sổ ngay bên dưới nó
+        root = nullptr;
+        for (HWND o = GetWindow(exclude, GW_HWNDNEXT); o; o = GetWindow(o, GW_HWNDNEXT))
+        {
+            if (!IsWindowVisible(o) || IsIconic(o) || Cloaked(o)) continue;
+            if (GetWindowLongPtrW(o, GWL_EXSTYLE) & WS_EX_TRANSPARENT) continue;
+            RECT r; GetWindowRect(o, &r);
+            if (PtInRect(&r, screen)) { root = o; break; }
+        }
+    }
     if (!root || root == exclude || !State(root)) return nullptr;
     POINT p = screen; ScreenToClient(root, &p);
     int top = BarTop(root);
@@ -871,9 +948,100 @@ static void ShowLogoMenu(Frame* f)
     }
 }
 
+static LRESULT CALLBACK PreviewProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_NCHITTEST) return HTTRANSPARENT;
+    return DefWindowProcW(h, m, w, l);
+}
+
+// ảnh thu nhỏ mờ của cửa sổ, đi theo chuột khi kéo tab ra ngoài (như Clover / Chrome)
+static void ShowPreview(Frame* f, POINT s)
+{
+    HWND h = f->bar;
+    if (!f->preview)
+    {
+        RECT wr; GetWindowRect(f->hwnd, &wr);
+        RECT cr; GetClientRect(f->hwnd, &cr); MapWindowPoints(f->hwnd, nullptr, (POINT*)&cr, 2); OffsetRect(&cr, -wr.left, -wr.top);
+        int W = wr.right - wr.left, H = wr.bottom - wr.top, CW = cr.right - cr.left, CH = cr.bottom - cr.top;
+        if (W < 50 || H < 50 || CW < 50 || CH < 50) return;
+        HDC sdc = GetDC(nullptr);
+        HDC full = CreateCompatibleDC(sdc); HBITMAP fb = CreateCompatibleBitmap(sdc, W, H); HGDIOBJ of = SelectObject(full, fb);
+        if (!PrintWindow(f->hwnd, full, PW_RENDERFULLCONTENT)) PrintWindow(f->hwnd, full, 0);
+        int pw = Scale(h, 300), ph = min(Scale(h, 230), max(Scale(h, 80), MulDiv(pw, CH, CW)));
+        int bd = Scale(h, 2), hd = Scale(h, 30), cw = pw + bd * 2, ch = ph + hd + bd * 2;
+        BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = cw; bi.bmiHeader.biHeight = -ch; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        void* bits = nullptr;
+        HBITMAP mb = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        HDC mdc = CreateCompatibleDC(sdc); HGDIOBJ om = SelectObject(mdc, mb);
+        Palette p = Colors(true);
+        RECT all = { 0, 0, cw, ch }; HBRUSH rb = CreateSolidBrush(RGB(0xE5, 0x38, 0x3B)); FillRect(mdc, &all, rb); DeleteObject(rb);
+        RECT hr = { bd, bd, cw - bd, bd + hd }; HBRUSH hb = CreateSolidBrush(p.tabOn); FillRect(mdc, &hr, hb); DeleteObject(hb);
+        if (f->dragIdx >= 0 && f->dragIdx < (int)f->tabs.size())
+        {
+            Tab& t = f->tabs[f->dragIdx];
+            int is = Scale(h, 16);
+            DrawIconEx(mdc, bd + Scale(h, 10), bd + (hd - is) / 2, t.icon ? t.icon : FolderIcon(), is, is, 0, nullptr, DI_NORMAL);
+            HFONT font = UiFont(h, 12, FW_SEMIBOLD); HGDIOBJ ofo = SelectObject(mdc, font);
+            SetBkMode(mdc, TRANSPARENT); SetTextColor(mdc, p.text);
+            RECT tr = { bd + Scale(h, 34), bd, cw - bd - Scale(h, 8), bd + hd };
+            DrawTextW(mdc, t.title.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(mdc, ofo); DeleteObject(font);
+        }
+        SetStretchBltMode(mdc, HALFTONE); SetBrushOrgEx(mdc, 0, 0, nullptr);
+        StretchBlt(mdc, bd, bd + hd, pw, ph, full, cr.left, cr.top, CW, min(CH, MulDiv(ph, CW, pw)), SRCCOPY);
+        f->preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, PREVIEW_CLASS, L"", WS_POPUP, 0, 0, cw, ch, nullptr, nullptr, g_inst, nullptr);
+        f->previewOff = { Scale(h, 12) + min(f->dragX, Scale(h, 120)), Scale(h, 15) };
+        if (f->preview)
+        {
+            POINT zero = { 0, 0 }, pos = { s.x - f->previewOff.x, s.y - f->previewOff.y }; SIZE sz = { cw, ch };
+            BLENDFUNCTION bf = { AC_SRC_OVER, 0, 215, 0 };
+            UpdateLayeredWindow(f->preview, sdc, &pos, &sz, mdc, &zero, 0, &bf, ULW_ALPHA);
+        }
+        SelectObject(mdc, om); DeleteObject(mb); DeleteDC(mdc);
+        SelectObject(full, of); DeleteObject(fb); DeleteDC(full);
+        ReleaseDC(nullptr, sdc);
+        if (!f->preview) return;
+    }
+    SetWindowPos(f->preview, HWND_TOPMOST, s.x - f->previewOff.x, s.y - f->previewOff.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+static void HidePreview(Frame* f) { if (f->preview && IsWindowVisible(f->preview)) ShowWindow(f->preview, SW_HIDE); }
+static void KillPreview(Frame* f) { if (f->preview) { DestroyWindow(f->preview); f->preview = nullptr; } }
+
+// báo cho cửa sổ đích biết tab đang rê qua hàng tab của nó (x = -1: đã rời đi) → nó chen tab "ma" vào
+static void SendHint(Frame* f, HWND target, int x)
+{
+    if (!target) return;
+    std::wstring title = f->dragIdx >= 0 && f->dragIdx < (int)f->tabs.size() ? f->tabs[f->dragIdx].title : L"";
+    std::vector<BYTE> buf(4 + (title.size() + 1) * sizeof(wchar_t));
+    memcpy(&buf[0], &x, 4); memcpy(&buf[4], title.c_str(), (title.size() + 1) * sizeof(wchar_t));
+    COPYDATASTRUCT cd = { COPY_HINT, (DWORD)buf.size(), buf.data() };
+    DWORD_PTR res = 0;
+    SendMessageTimeoutW(target, WM_COPYDATA, (WPARAM)f->hwnd, (LPARAM)&cd, SMTO_ABORTIFHUNG, 150, &res);
+}
+
+// góc trên trái của cửa sổ sao cho tab nằm ngay dưới chuột như lúc đang cầm
+static POINT TornTopLeft(Frame* f, POINT s)
+{
+    RECT wr, br; GetWindowRect(f->hwnd, &wr); GetWindowRect(f->bar, &br);
+    int offX = br.left - wr.left, offY = br.top - wr.top;
+    if (IsZoomed(f->hwnd)) offY = max(0, offY - Scale(f->hwnd, 7));
+    POINT tl = { s.x - offX - Scale(f->hwnd, 44) - min(f->dragX, Scale(f->hwnd, 180)), s.y - offY - f->dragStart.y };
+    MONITORINFO mi = { sizeof(mi) };
+    if (GetMonitorInfoW(MonitorFromPoint(s, MONITOR_DEFAULTTONEAREST), &mi)) tl.y = max(tl.y, (LONG)mi.rcWork.top);
+    return tl;
+}
+
+static void MoveFrameTo(HWND frame, POINT tl)
+{
+    if (IsZoomed(frame)) ShowWindow(frame, SW_RESTORE);
+    SetWindowPos(frame, nullptr, tl.x, tl.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    SetForegroundWindow(frame);
+}
+
 static void EndDrag(Frame* f)
 {
-    if (f->hintTarget) { PostMessageW(f->hintTarget, WM_MX_DROPHINT, (WPARAM)-1, 0); f->hintTarget = nullptr; }
+    if (f->hintTarget) { SendHint(f, f->hintTarget, -1); f->hintTarget = nullptr; }
+    KillPreview(f);
     f->dragging = false; f->torn = false; f->dragIdx = -1; f->dragDx = 0;
     if (GetCapture() == f->bar) ReleaseCapture();
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
@@ -928,29 +1096,26 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
                 int tearLimit = TabH(f->hwnd) + Scale(h, 40);
                 if (!f->dragMark && (p.y > tearLimit || p.y < -Scale(h, 30) || p.x < -Scale(h, 30) || p.x > rc.right + Scale(h, 30)))
                 {
-                    // tab bị kéo ra khỏi thanh: tách ra / gộp sang cửa sổ khác
+                    // tab bị kéo ra khỏi thanh: ảnh thu nhỏ đi theo chuột; rê qua hàng tab cửa sổ khác thì chen tab "ma" vào đó
+                    bool first = !f->torn;
                     f->torn = true;
-                    SetCursor(LoadCursor(nullptr, IDC_SIZEALL));
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
                     POINT s = p; ClientToScreen(h, &s);
                     HWND target = FrameStripAt(s, f->hwnd);
-                    if (target != f->hintTarget && f->hintTarget) PostMessageW(f->hintTarget, WM_MX_DROPHINT, (WPARAM)-1, 0);
-                    f->hintTarget = target;
-                    if (target) PostMessageW(target, WM_MX_DROPHINT, (WPARAM)s.x, 0);
-                    if (f->tabs.size() == 1 && !target)
-                    {
-                        // chỉ có 1 tab: kéo cả cửa sổ như Chrome, thả lên thanh tab cửa sổ khác để gộp
-                        EndDrag(f); f->press = H_NONE;
-                        ReleaseCapture();
-                        SendMessageW(f->hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, MAKELPARAM(s.x, s.y));
-                        POINT e; GetCursorPos(&e);
-                        HWND t2 = FrameStripAt(e, f->hwnd);
-                        if (t2) { Frame* ff = State(f->hwnd); if (ff) SendTabTo(ff, 0, t2, -2); }
-                        return 0;
-                    }
+                    if (target != f->hintTarget) { if (f->hintTarget) SendHint(f, f->hintTarget, -1); f->hintTarget = target; }
+                    if (target) { HidePreview(f); SendHint(f, target, s.x); }
+                    else ShowPreview(f, s);
+                    if (first) Repaint(f);
+                    return 0;
                 }
                 else
                 {
-                    if (f->torn) { f->torn = false; SetCursor(LoadCursor(nullptr, IDC_ARROW)); if (f->hintTarget) { PostMessageW(f->hintTarget, WM_MX_DROPHINT, (WPARAM)-1, 0); f->hintTarget = nullptr; } }
+                    if (f->torn)
+                    {
+                        f->torn = false; HidePreview(f);
+                        if (f->hintTarget) { SendHint(f, f->hintTarget, -1); f->hintTarget = nullptr; }
+                        RECT rc0; GetClientRect(h, &rc0); Layout(f, h, rc0);   // tab quay về hàng: chừa lại chỗ cho nó
+                    }
                     std::vector<RECT>& rs = f->dragMark ? f->markRc : f->tabRc;
                     int i = f->dragIdx;
                     int left = p.x - f->dragX;
@@ -961,6 +1126,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     else if (i + 1 < (int)rs.size() && mid > (rs[i + 1].left + rs[i + 1].right) / 2) { if (f->dragMark) { std::lock_guard<std::mutex> lk(g_mx); std::swap(g_bookmarks[i], g_bookmarks[i + 1]); } else { std::swap(f->tabs[i], f->tabs[i + 1]); if (f->active == i) f->active = i + 1; else if (f->active == i + 1) f->active = i; } f->dragIdx = i + 1; }
                     RECT rc2; GetClientRect(h, &rc2); Layout(f, h, rc2);
                     f->dragDx = left - rs[f->dragIdx].left;
+                    if (!f->dragMark) f->tabs[f->dragIdx].ax = (float)left;   // thả ra thì trượt về chỗ
                 }
                 Repaint(f);
                 return 0;
@@ -995,17 +1161,19 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         Log(L"mouse up (%d,%d) hit=%d idx=%d press=%d drag=%d torn=%d", p.x, p.y, (int)hit, idx, (int)pr, f->dragging, f->torn);
         if (f->dragging)
         {
-            bool torn = f->torn, mark = f->dragMark; int di = f->dragIdx; HWND target = f->hintTarget;
-            if (target) { PostMessageW(target, WM_MX_DROPHINT, (WPARAM)-1, 0); f->hintTarget = nullptr; }
-            EndDrag(f);
+            bool torn = f->torn, mark = f->dragMark; int di = f->dragIdx;
             POINT s = p; ClientToScreen(h, &s);
+            HWND t2 = torn && !mark ? FrameStripAt(s, f->hwnd) : nullptr;
+            if (t2 && t2 == f->hintTarget) f->hintTarget = nullptr;   // giữ tab "ma" để tab mới chen đúng chỗ đó
+            POINT tl = TornTopLeft(f, s);
+            EndDrag(f);
             if (mark) { std::lock_guard<std::mutex> lk(g_mx); SaveBookmarksLocked(); }
             if (mark) BroadcastReload();
             else if (torn)
             {
-                HWND t2 = FrameStripAt(s, f->hwnd);
                 if (t2) SendTabTo(f, di, t2, -2);
-                else TearTab(f, di, s);
+                else if (f->tabs.size() > 1) TearTab(f, di, tl);
+                else MoveFrameTo(f->hwnd, tl);   // chỉ có 1 tab: dời cả cửa sổ tới chỗ thả
             }
             DumpState(f, L"mouse");
             return 0;
@@ -1060,11 +1228,21 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (f && f->dragging && (HWND)l != h) EndDrag(f);
         if (f) f->press = H_NONE;
         return 0;
-    case WM_SETCURSOR:
-        if (f && f->dragging && f->torn) { SetCursor(LoadCursor(nullptr, IDC_SIZEALL)); return TRUE; }
-        break;
     case WM_TIMER:
         if (f && w == 1) { f->pulse = !f->pulse; if (RegStr(L"UpdateStatus") == L"available") Repaint(f); }
+        if (f && w == 2)
+        {
+            // tab trượt dần tới chỗ mới
+            RECT rc; GetClientRect(h, &rc); Layout(f, h, rc);
+            bool moving = false;
+            auto ease = [&](float& a, float t) { if (a == NO_X) return; float d = t - a; if (fabsf(d) <= 0.6f) a = t; else { a += d * 0.32f; moving = true; } };
+            for (int i = 0; i < (int)f->tabs.size() && i < (int)f->tabRc.size(); i++)
+                if (!(f->dragging && !f->dragMark && i == f->dragIdx)) ease(f->tabs[i].ax, (float)f->tabRc[i].left);
+            if (f->dropHint >= 0) ease(f->ghostAx, (float)f->ghostRc.left);
+            if (!moving) { KillTimer(h, 2); f->animating = false; }
+            Repaint(f);
+        }
+        if (f && w == 3) { KillTimer(h, 3); if (g_tearHook) { UnhookWinEvent(g_tearHook); g_tearHook = nullptr; } }
         return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -1213,12 +1391,6 @@ static void Sync(Frame* f)
             f->merging = false;
             ShowWindow(f->hwnd, SW_SHOW);
         }
-        // cửa sổ vừa tách ra từ 1 tab → đặt vào chỗ thả chuột
-        if (f->tearPos.x != -1)
-        {
-            SetWindowPos(f->hwnd, nullptr, f->tearPos.x - Scale(f->hwnd, 140), f->tearPos.y - Scale(f->hwnd, 16), 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-            f->tearPos = { -1, -1 };
-        }
         Repaint(f);
         DumpState(f, L"attached");
     }
@@ -1248,11 +1420,37 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
             auto pidl = (PIDLIST_ABSOLUTE)CoTaskMemAlloc(sz);
             memcpy(pidl, (BYTE*)cd->lpData + 8, sz);
             if (flags & 2) idx = f->dropHint;
-            f->dropHint = -1;
+            int ins = idx < 0 || idx > (int)f->tabs.size() ? (int)f->tabs.size() : idx;
+            float from = f->dropHint >= 0 ? f->ghostAx : NO_X;
+            f->dropHint = -1; f->ghostAx = NO_X;
             AddTab(f, pidl, (flags & 1) != 0, idx);
+            if (ins < (int)f->tabs.size()) f->tabs[ins].ax = from;   // tab "ma" hoá thành tab thật ngay tại chỗ
             if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
             DumpState(f, L"addtab");
+            return 1;
+        }
+        if (m == WM_COPYDATA && l && ((COPYDATASTRUCT*)l)->dwData == COPY_HINT)
+        {
+            auto* cd = (COPYDATASTRUCT*)l;
+            if (cd->cbData < 4 || !f->bar) return 0;
+            int x; memcpy(&x, cd->lpData, 4);
+            int nh = -1;
+            if (x != -1)
+            {
+                POINT p = { x, 0 }; ScreenToClient(f->bar, &p); nh = InsertIndexAt(f, p.x);
+                size_t nc = (cd->cbData - 4) / sizeof(wchar_t);
+                const wchar_t* t = (const wchar_t*)((BYTE*)cd->lpData + 4);
+                std::wstring title(t, nc); size_t z = title.find(L'\0'); if (z != std::wstring::npos) title.resize(z);
+                f->ghostTitle = title;
+            }
+            if (nh != f->dropHint)
+            {
+                if (f->dropHint < 0) f->ghostAx = NO_X;
+                f->dropHint = nh; if (nh < 0) f->ghostAx = NO_X;
+                Log(L"ghost at %d", nh);
+                Repaint(f);
+            }
             return 1;
         }
         if (m == WM_MX_DROPHINT)
@@ -1383,6 +1581,8 @@ static void Attach(HWND frame)
         Gdiplus::GdiplusStartupInput in; Gdiplus::GdiplusStartup(&g_gdipToken, &in, nullptr);
         WNDCLASSW wc{}; wc.lpfnWndProc = BarProc; wc.hInstance = g_inst; wc.lpszClassName = BAR_CLASS; wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.style = CS_DBLCLKS;
         RegisterClassW(&wc);
+        WNDCLASSW pc{}; pc.lpfnWndProc = PreviewProc; pc.hInstance = g_inst; pc.lpszClassName = PREVIEW_CLASS;
+        RegisterClassW(&pc);
         std::lock_guard<std::mutex> lk(g_mx); LoadBookmarksLocked(true);
     }
     if (!t_kbd) t_kbd = SetWindowsHookExW(WH_GETMESSAGE, KeyProc, nullptr, GetCurrentThreadId());
@@ -1420,6 +1620,17 @@ static void Attach(HWND frame)
     HookChildren(frame, f->bar);
     Relayout(frame);
     SetWindowPos(f->bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (f->tearPos.x != -1)
+    {
+        // cửa sổ vừa tách ra từ 1 tab → đặt ngay vào chỗ thả chuột (nếu chưa được đặt sẵn)
+        RECT wr; GetWindowRect(frame, &wr);
+        if (IsZoomed(frame) || abs(wr.left - f->tearPos.x) > 2 || abs(wr.top - f->tearPos.y) > 2)
+        {
+            if (IsZoomed(frame)) ShowWindow(frame, SW_RESTORE);
+            SetWindowPos(frame, nullptr, f->tearPos.x, f->tearPos.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        f->tearPos = { -1, -1 };
+    }
     SetTimer(frame, 0x4D58, 1000, nullptr);
     SetTimer(f->bar, 1, 650, nullptr);
     PostMessageW(frame, WM_MX_SYNC, 0, 0);

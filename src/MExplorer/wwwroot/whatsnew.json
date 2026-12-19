@@ -1,12 +1,14 @@
 {
-  "version": "2.0.2",
+  "version": "2.0.3",
   "date": "2026-12-19",
   "new": [
-    "Kiểu gọn như Clover: hàng tab nằm ngay chỗ thanh tiêu đề, bớt một hàng phía trên",
-    "Tuỳ chọn trong Cài đặt để quay lại kiểu hàng tab nằm dưới thanh tiêu đề"
+    "Kéo tab ra ngoài: ảnh thu nhỏ mờ của cửa sổ đi theo chuột (giống Clover)",
+    "Rê tab qua hàng tab cửa sổ khác: tab \"ma\" chen vào, các tab khác dạt ra chừa chỗ"
   ],
   "improved": [
-    "Kéo hoặc double-click chỗ trống trên hàng tab để di chuyển / phóng to cửa sổ"
+    "Tab trượt mượt khi đổi chỗ, chen vào hay rút ra",
+    "Cửa sổ tách ra hiện ngay đúng chỗ thả chuột, không nhảy",
+    "Cửa sổ chỉ có 1 tab cũng kéo/gộp bằng ảnh thu nhỏ thay vì kéo cả cửa sổ to"
   ],
   "fixed": []
 }
