@@ -350,8 +350,12 @@ static bool Browse(Frame* f, PCIDLIST_ABSOLUTE pidl, UINT flags = SBSP_SAMEBROWS
 
 static Frame* State(HWND frame) { return (Frame*)GetPropW(frame, K_STATE); }
 static int CapH(HWND frame) { int v = (int)(INT_PTR)GetPropW(frame, L"MxCapH"); return v > 0 ? v : Scale(frame, 31); }
-static int TabH(HWND frame) { return Scale(frame, TAB_H); }
-static int BarH(HWND frame) { return Scale(frame, TAB_H + MARK_H); }
+// Kiểu gọn (như Clover): hàng tab nằm ngay chỗ thanh tiêu đề. Kiểu thường: hàng tab nằm dưới thanh tiêu đề gốc.
+static bool Compact(HWND frame) { return GetPropW(frame, L"MxCompact") != nullptr; }
+static int TabH(HWND frame) { return Compact(frame) ? CapH(frame) : Scale(frame, TAB_H); }
+static int BarTop(HWND frame) { return Compact(frame) ? 0 : CapH(frame); }
+static int BarH(HWND frame) { return TabH(frame) + Scale(frame, MARK_H); }
+static int ChildOffset(HWND frame) { return Compact(frame) ? Scale(frame, MARK_H) : Scale(frame, TAB_H + MARK_H); }
 
 static void Repaint(Frame* f) { if (f && f->bar) InvalidateRect(f->bar, nullptr, FALSE); }
 
@@ -523,11 +527,25 @@ static void Layout(Frame* f, HWND h, const RECT& rc)
 {
     HWND fr = f->hwnd;
     int capH = TabH(fr);   // trong toạ độ của thanh: hàng tab ở trên, bookmark ở dưới
-    // 3 nút cửa sổ dùng của Windows (thanh tiêu đề gốc vẫn ở trên) → không tự vẽ
-    f->closeRc = f->maxRc = f->minRc = RECT{};
-    int tabTop = Scale(h, 6);
+    int tabTop, right;
+    if (Compact(fr))
+    {
+        // hàng tab che mất 3 nút của Explorer → tự vẽ 3 nút giống hệt nút Windows 10
+        int bw = Scale(h, 46), top = IsZoomed(fr) ? 0 : Scale(h, 1);
+        f->closeRc = { rc.right - bw, top, rc.right, capH };
+        f->maxRc = { rc.right - bw * 2, top, rc.right - bw, capH };
+        f->minRc = { rc.right - bw * 3, top, rc.right - bw * 2, capH };
+        tabTop = max(Scale(h, 4), capH - Scale(h, 28));
+        right = f->minRc.left - Scale(h, 44);
+    }
+    else
+    {
+        f->closeRc = f->maxRc = f->minRc = RECT{};   // dùng 3 nút của thanh tiêu đề gốc
+        tabTop = Scale(h, 6);
+        right = rc.right - Scale(h, 50);
+    }
     f->logoRc = { Scale(h, 6), tabTop + Scale(h, 1), Scale(h, 38), capH - Scale(h, 2) };
-    int x0 = Scale(h, 44), avail = rc.right - Scale(h, 50) - x0;
+    int x0 = Scale(h, 44), avail = right - x0;
     int n = max(1, (int)f->tabs.size());
     int tw = min(Scale(h, 220), max(Scale(h, 56), (avail + (n - 1) * Scale(h, 8)) / n));
     f->tabRc.clear();
@@ -649,6 +667,7 @@ static void Paint(Frame* f, HWND h, HDC dc, const RECT& rc)
         { &f->minRc, H_MIN, L"\uE921" }, { &f->maxRc, H_MAX, IsZoomed(fr) ? L"\uE923" : L"\uE922" }, { &f->closeRc, H_CLOSE, L"\uE8BB" } };
     for (auto& c : caps)
     {
+        if (c.r->right <= c.r->left) continue;
         bool hov = f->hover == c.hit, pr = f->press == c.hit && hov;
         COLORREF fg = act ? p.text : p.textDim;
         if (hov)
@@ -735,7 +754,7 @@ static HWND FrameStripAt(POINT screen, HWND exclude)
     HWND root = w ? GetAncestor(w, GA_ROOT) : nullptr;
     if (!root || root == exclude || !State(root)) return nullptr;
     POINT p = screen; ScreenToClient(root, &p);
-    int top = CapH(root);   // hàng tab nằm ngay dưới thanh tiêu đề gốc
+    int top = BarTop(root);
     return p.y >= top - Scale(root, 6) && p.y < top + TabH(root) + Scale(root, 6) ? root : nullptr;
 }
 
@@ -1139,10 +1158,10 @@ static LRESULT CALLBACK ChildProc(HWND h, UINT m, WPARAM w, LPARAM l)
                     {
                         SetPropW(parent, L"MxCapH", (HANDLE)(INT_PTR)p->y);
                         Frame* f = State(parent);
-                        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, p->y, pc.right, BarH(parent), SWP_NOACTIVATE);
+                        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, BarTop(parent), pc.right, BarH(parent), SWP_NOACTIVATE);
                     }
                 }
-                p->y += Scale(parent, TAB_H + MARK_H);
+                p->y += ChildOffset(parent);
             }
             if (!(p->flags & SWP_NOSIZE))
             {
@@ -1280,6 +1299,7 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (PtInRect(&rc, p))
             {
                 int idx;
+                if (Compact(h) && !IsZoomed(h) && p.y < Scale(h, 4) && (r == HTTOP || r == HTTOPLEFT || r == HTTOPRIGHT)) return r;   // viền trên: kéo giãn
                 if (f->dragging || HitTest(f, p, &idx) != H_EMPTY) return HTCLIENT;
                 if (p.y < TabH(h)) return HTCAPTION;   // chỗ trống trên hàng tab: kéo / double-click cửa sổ như Chrome
             }
@@ -1298,7 +1318,7 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_SIZE:
     {
         LRESULT r = Def(m, w, l);
-        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, CapH(h), LOWORD(l), BarH(h), SWP_NOACTIVATE);
+        if (f && f->bar) SetWindowPos(f->bar, HWND_TOP, 0, BarTop(h), LOWORD(l), BarH(h), SWP_NOACTIVATE);
         return r;
     }
     case WM_PAINT:
@@ -1343,7 +1363,7 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
             if (f->sb) f->sb->Release();
             delete f;
         }
-        for (auto k : { K_STATE, L"MxCapH", K_FRAME, L"MxNoMerge", L"MxTearX", L"MxTearY" }) RemovePropW(h, k);
+        for (auto k : { K_STATE, L"MxCapH", K_FRAME, L"MxNoMerge", L"MxTearX", L"MxTearY", L"MxCompact" }) RemovePropW(h, k);
         return r;
     }
     }
@@ -1384,6 +1404,7 @@ static void Attach(HWND frame)
     }
     f->merging = others && !tearing && RegDword(L"AutoMerge", 1) != 0;
     SetPropW(frame, K_STATE, f);
+    if (RegDword(L"TabsInTitle", 1)) SetPropW(frame, L"MxCompact", (HANDLE)1);
     if (f->merging) ShowWindow(frame, SW_HIDE);   // sắp gộp vào cửa sổ khác → giấu đi cho khỏi nháy
 
     // chiều cao vùng tiêu đề lấy từ hàng ribbon đang hiện
@@ -1393,7 +1414,7 @@ static void Attach(HWND frame)
         if (IsClass(c, L"UIRibbonCommandBarDock") && IsWindowVisible(c) && r.bottom > r.top && r.right > r.left) { SetPropW(frame, L"MxCapH", (HANDLE)(INT_PTR)r.top); break; }
     }
     RECT rc; GetClientRect(frame, &rc);
-    f->bar = CreateWindowExW(WS_EX_NOPARENTNOTIFY, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, CapH(frame), rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
+    f->bar = CreateWindowExW(WS_EX_NOPARENTNOTIFY, BAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, BarTop(frame), rc.right, BarH(frame), frame, nullptr, g_inst, nullptr);
     Hook(frame, K_FRAME, FrameProc);
     SetWindowLongPtrW(frame, GWL_STYLE, GetWindowLongPtrW(frame, GWL_STYLE) | WS_CLIPCHILDREN);   // Explorer không vẽ đè lên thanh
     HookChildren(frame, f->bar);
@@ -1416,7 +1437,7 @@ static void Detach(HWND frame)
     for (auto& t : f->tabs) FreeTab(t);
     if (f->sb) f->sb->Release();
     delete f;
-    for (auto k : { K_STATE, L"MxCapH", L"MxNoMerge", L"MxTearX", L"MxTearY" }) RemovePropW(frame, k);
+    for (auto k : { K_STATE, L"MxCapH", L"MxNoMerge", L"MxTearX", L"MxTearY", L"MxCompact" }) RemovePropW(frame, k);
     Relayout(frame);
     RedrawWindow(frame, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
     Log(L"detach %p", frame);

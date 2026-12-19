@@ -1,15 +1,12 @@
 {
-  "version": "2.0.1",
-  "date": "2026-11-28",
-  "new": [],
-  "improved": [
-    "Hàng tab chuyển xuống ngay dưới thanh tiêu đề gốc của Explorer: kéo cửa sổ, double-click phóng to và 3 nút cửa sổ đều là của Windows",
-    "Chỗ trống trên hàng tab cũng kéo được cửa sổ"
+  "version": "2.0.2",
+  "date": "2026-12-19",
+  "new": [
+    "Kiểu gọn như Clover: hàng tab nằm ngay chỗ thanh tiêu đề, bớt một hàng phía trên",
+    "Tuỳ chọn trong Cài đặt để quay lại kiểu hàng tab nằm dưới thanh tiêu đề"
   ],
-  "fixed": [
-    "Nút + mở tab mới hoạt động",
-    "Nút x đóng tab hoạt động",
-    "Kéo tab đổi chỗ, kéo ra thành cửa sổ riêng, thả vào cửa sổ khác để gộp",
-    "Bấm logo mở menu (Cài đặt, Phím tắt, Kiểm tra cập nhật…)"
-  ]
+  "improved": [
+    "Kéo hoặc double-click chỗ trống trên hàng tab để di chuyển / phóng to cửa sổ"
+  ],
+  "fixed": []
 }

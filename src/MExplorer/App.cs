@@ -76,6 +76,7 @@ public static class App
     }
 
     public static bool AutoMerge { get => GetInt("AutoMerge", 1) != 0; set => SetInt("AutoMerge", value ? 1 : 0); }
+    public static bool TabsInTitle { get => GetInt("TabsInTitle", 1) != 0; set => SetInt("TabsInTitle", value ? 1 : 0); }
     public static bool StartWithWindows { get => GetInt("StartWithWindows", 1) != 0; set { SetInt("StartWithWindows", value ? 1 : 0); ApplyStartup(); } }
 
     public static bool Dark
@@ -111,6 +112,7 @@ public static class App
         SetStr("HostPath", ExePath);
         SetStr("Version", Version);
         if (GetInt("AutoMerge", -1) == -1) SetInt("AutoMerge", 1);
+        if (GetInt("TabsInTitle", -1) == -1) SetInt("TabsInTitle", 1);
     }
 
     /// Khi gỡ app: dọn hết những gì đã ghi vào Windows.

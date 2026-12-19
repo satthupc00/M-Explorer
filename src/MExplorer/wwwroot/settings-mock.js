@@ -3,7 +3,7 @@
 (function () {
   const st = {
     type: 'state', version: '2.0.0', theme: new URLSearchParams(location.search).get('theme') || 'light',
-    autoMerge: true, startup: true, running: true,
+    autoMerge: true, tabsInTitle: true, startup: true, running: true,
     bookmarks: [['Spine Projects', 'D:\\Spine Projects'], ['Cocos 2.1.3', 'D:\\Cocos 2.1.3'], ['Concept Art', 'E:\\Concept Art'], ['Download', 'C:\\Users\\Mondiro\\Downloads']].map(([name, path]) => ({ name, path })),
     update: { status: 'latest', version: '', progress: 0 }
   };

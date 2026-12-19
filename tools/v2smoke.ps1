@@ -25,6 +25,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint f, UIntPtr e);
   [StructLayout(LayoutKind.Sequential)] public struct PT { public int X, Y; }
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   public static string ClassAt(int x, int y) { var p = new PT { X = x, Y = y }; var h = WindowFromPoint(p); var sb = new StringBuilder(64); GetClassName(h, sb, 64); return sb.ToString(); }
   public static bool MenuOpen() { bool f = false; EnumWindows((h, l) => { var sb = new StringBuilder(64); GetClassName(h, sb, 64); if (sb.ToString() == "#32768" && IsWindowVisible(h)) f = true; return true; }, IntPtr.Zero); return f; }
   public static List<IntPtr> Frames() {
@@ -148,6 +149,30 @@ $menu = [W]::MenuOpen(); Write-Host "logo menu open=$menu"
 Check $menu 'chuột: bấm logo mở menu'
 [W]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero); [W]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)
 Shot $h 'mouse'
+
+# 9. kiểu gọn: 3 nút cửa sổ tự vẽ + kéo cửa sổ bằng chỗ trống trên hàng tab
+Start-Sleep -Milliseconds 500
+function RefreshBar() { $script:br = New-Object W+RECT; [W]::GetWindowRect($bar, [ref]$script:br) | Out-Null }
+RefreshBar
+$bw = $br.R - $br.L
+Write-Host "bar top=$($br.T) (window top 40 → kiểu gọn nếu bằng nhau) width=$bw"
+Check ($br.T -le 45) 'kiểu gọn: hàng tab nằm ngay chỗ thanh tiêu đề'
+Click ($bw - 69) 15
+Start-Sleep -Milliseconds 800
+$zoomed = [W]::IsZoomed($h); Write-Host "after max click zoomed=$zoomed"
+Check $zoomed 'chuột: nút phóng to'
+Shot $h 'compact-max'
+RefreshBar; $bw = $br.R - $br.L
+Click ($bw - 69) 12
+Start-Sleep -Milliseconds 800
+Check (-not [W]::IsZoomed($h)) 'chuột: nút thu về'
+[W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1100, 700, 0x4) | Out-Null; Start-Sleep -Milliseconds 500
+RefreshBar; $bw = $br.R - $br.L
+$r0 = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r0) | Out-Null
+Drag ($bw - 220) 14 ($bw - 120) 74
+$r1 = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r1) | Out-Null
+Write-Host "window moved from ($($r0.L),$($r0.T)) to ($($r1.L),$($r1.T))"
+Check (($r1.L - $r0.L) -gt 50 -and ($r1.T - $r0.T) -gt 30) 'chuột: kéo chỗ trống trên hàng tab để di chuyển cửa sổ'
 
 Write-Host '----- hook.log -----'
 if (Test-Path $hookLog) { Get-Content $hookLog | Select-Object -Last 90 }

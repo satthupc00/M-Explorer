@@ -121,6 +121,7 @@ public sealed class SettingsForm : Form
             version = App.Version,
             theme = App.Dark ? "dark" : "light",
             autoMerge = App.AutoMerge,
+            tabsInTitle = App.TabsInTitle,
             startup = App.StartWithWindows,
             running = App.Injector.Running,
             bookmarks = App.LoadBookmarks(),
@@ -156,6 +157,7 @@ public sealed class SettingsForm : Form
                 switch (Str(m, "name"))
                 {
                     case "autoMerge": App.AutoMerge = v; break;
+                    case "tabsInTitle": App.TabsInTitle = v; break;
                     case "startup": App.StartWithWindows = v; break;
                 }
                 PushState();
