@@ -567,14 +567,14 @@ static void Layout(Frame* f, HWND h, const RECT& rc)
         f->closeRc = { rc.right - bw, top, rc.right, capH };
         f->maxRc = { rc.right - bw * 2, top, rc.right - bw, capH };
         f->minRc = { rc.right - bw * 3, top, rc.right - bw * 2, capH };
-        tabTop = max(Scale(h, 4), capH - Scale(h, 28));
-        right = f->minRc.left - Scale(h, 44);
+        tabTop = max(Scale(h, 6), capH - Scale(h, 28));
+        right = f->minRc.left - Scale(h, 104);   // luôn chừa ~70px trống sau nút + để kéo cửa sổ (như Chrome)
     }
     else
     {
         f->closeRc = f->maxRc = f->minRc = RECT{};   // dùng 3 nút của thanh tiêu đề gốc
         tabTop = Scale(h, 6);
-        right = rc.right - Scale(h, 50);
+        right = rc.right - Scale(h, 104);
     }
     f->logoRc = { Scale(h, 6), tabTop + Scale(h, 1), Scale(h, 38), capH - Scale(h, 2) };
     int x0 = Scale(h, 44), avail = right - x0;
@@ -803,6 +803,14 @@ static Hit HitTest(Frame* f, POINT p, int* idx)
     if (f->moreRc.right > f->moreRc.left && PtInRect(&f->moreRc, p)) return H_MORE;
     if (p.y >= TabH(f->hwnd)) return H_MARKBAR;
     return H_EMPTY;
+}
+
+// chỗ bấm-kéo được để di chuyển cửa sổ: chỗ trống hàng tab, chỗ trống hàng bookmark, dải mỏng phía trên tab
+static bool DragZone(Frame* f, POINT p, Hit hit)
+{
+    if (hit == H_EMPTY || hit == H_MARKBAR) return true;
+    if (!IsZoomed(f->hwnd) && p.y < Scale(f->bar, 8) && (hit == H_TAB || hit == H_TABX || hit == H_NEW || hit == H_LOGO)) return true;
+    return false;
 }
 
 static int InsertIndexAt(Frame* f, int x)
@@ -1075,7 +1083,7 @@ static LRESULT CALLBACK BarProc(HWND h, UINT m, WPARAM w, LPARAM l)
         int idx; Hit hit = HitTest(f, p, &idx);
         static int nlog = 0;
         if (nlog < 15 && hit != H_EMPTY) { nlog++; Log(L"bar hittest (%d,%d) hit=%d", p.x, p.y, (int)hit); }
-        return hit == H_EMPTY ? HTTRANSPARENT : HTCLIENT;   // chỗ trống → kéo / double-click cửa sổ như thanh tiêu đề
+        return DragZone(f, p, hit) ? HTTRANSPARENT : HTCLIENT;   // chỗ trống → kéo / double-click cửa sổ như thanh tiêu đề
     }
     case WM_MOUSEMOVE:
     {
@@ -1498,12 +1506,22 @@ static LRESULT CALLBACK FrameProc(HWND h, UINT m, WPARAM w, LPARAM l)
             {
                 int idx;
                 if (Compact(h) && !IsZoomed(h) && p.y < Scale(h, 4) && (r == HTTOP || r == HTTOPLEFT || r == HTTOPRIGHT)) return r;   // viền trên: kéo giãn
-                if (f->dragging || HitTest(f, p, &idx) != H_EMPTY) return HTCLIENT;
-                if (p.y < TabH(h)) return HTCAPTION;   // chỗ trống trên hàng tab: kéo / double-click cửa sổ như Chrome
+                if (f->dragging) return HTCLIENT;
+                Hit hit = HitTest(f, p, &idx);
+                return DragZone(f, p, hit) ? HTCAPTION : HTCLIENT;   // chỗ trống: kéo / double-click cửa sổ như Chrome
             }
         }
         return r;
     }
+    case WM_NCRBUTTONUP:
+        if (f && f->bar && w == HTCAPTION)
+        {
+            // chuột phải vào chỗ trống hàng bookmark: vẫn mở menu bookmark thay vì menu hệ thống
+            POINT s = { GET_X_LPARAM(l), GET_Y_LPARAM(l) }, p = s; ScreenToClient(f->bar, &p);
+            RECT rc; GetClientRect(f->bar, &rc);
+            if (PtInRect(&rc, p) && p.y >= TabH(h)) { ShowMarkMenu(f, -1, s); return 0; }
+        }
+        break;
     case WM_TIMER:
         if (w == 0x4D58 && f) { Sync(f); return 0; }
         break;

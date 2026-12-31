@@ -194,6 +194,20 @@ Drag ($bw - 220) 14 ($bw - 120) 74
 $r1 = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r1) | Out-Null
 Write-Host "window moved from ($($r0.L),$($r0.T)) to ($($r1.L),$($r1.T))"
 Check (($r1.L - $r0.L) -gt 50 -and ($r1.T - $r0.T) -gt 30) 'chuột: kéo chỗ trống trên hàng tab để di chuyển cửa sổ'
+function MoveTest([int]$x, [int]$y, [string]$what) {
+  [W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1100, 700, 0x4) | Out-Null; [W]::SetForegroundWindow($h) | Out-Null; Start-Sleep -Milliseconds 600
+  RefreshBar
+  $a = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$a) | Out-Null
+  Drag $x $y ($x + 100) ($y + 60)
+  $b = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$b) | Out-Null
+  Write-Host "$what : ($($a.L),$($a.T)) -> ($($b.L),$($b.T))"
+  Check (($b.L - $a.L) -gt 50 -and ($b.T - $a.T) -gt 30) $what
+}
+RefreshBar; $bw = $br.R - $br.L; $bh = $br.B - $br.T
+MoveTest ($bw - 160) ($bh - 10) 'chuột: kéo chỗ trống hàng bookmark để di chuyển cửa sổ'
+MoveTest 150 6 'chuột: kéo dải mỏng phía trên tab để di chuyển cửa sổ'
+[W]::SetWindowPos($h, [IntPtr]::Zero, 40, 40, 1100, 700, 0x4) | Out-Null; Start-Sleep -Milliseconds 500
+RefreshBar
 
 # 10. kéo tab của cửa sổ kia thả vào hàng tab cửa sổ chính → gộp (có tab "ma" chen vào lúc rê)
 if ($torn) {

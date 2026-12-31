@@ -1,14 +1,12 @@
 {
-  "version": "2.0.3",
-  "date": "2026-12-19",
+  "version": "2.0.4",
+  "date": "2026-12-31",
   "new": [
-    "Kéo tab ra ngoài: ảnh thu nhỏ mờ của cửa sổ đi theo chuột (giống Clover)",
-    "Rê tab qua hàng tab cửa sổ khác: tab \"ma\" chen vào, các tab khác dạt ra chừa chỗ"
+    "Kéo chỗ trống ở hàng bookmark để di chuyển cửa sổ (double-click để phóng to)"
   ],
   "improved": [
-    "Tab trượt mượt khi đổi chỗ, chen vào hay rút ra",
-    "Cửa sổ tách ra hiện ngay đúng chỗ thả chuột, không nhảy",
-    "Cửa sổ chỉ có 1 tab cũng kéo/gộp bằng ảnh thu nhỏ thay vì kéo cả cửa sổ to"
+    "Hàng tab luôn chừa sẵn khoảng trống bên phải để kéo cửa sổ, dù mở nhiều tab",
+    "Dải mỏng phía trên các tab cũng kéo được cửa sổ (khi cửa sổ không phóng to)"
   ],
   "fixed": []
 }
