@@ -4,7 +4,7 @@ const host = window.chrome && window.chrome.webview;
 const use = n => `<svg><use href="#i-${n}"/></svg>`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-let S = null, modalOpen = false, whatsnew = null, toastTimer = 0, editing = -1;
+let S = null, modalOpen = false, toastTimer = 0, editing = -1;
 
 function send(cmd, data) {
   const m = Object.assign({ cmd }, data || {});
@@ -26,7 +26,7 @@ function render() {
     ? 'Trạng thái: <b>đang chạy</b> — thanh tab đã gắn vào các cửa sổ Explorer.'
     : 'Trạng thái: <b>chưa chạy được</b> — thử bấm "Khởi động lại Explorer".';
   $('#running').classList.toggle('off', !S.running);
-  $('#ver').textContent = 'MExplorer v' + S.version;
+  $('#ver').textContent = 'M Explorer v' + S.version;
   renderMarks();
   renderUpdate();
 }
@@ -107,14 +107,13 @@ $('#modal').addEventListener('click', e => {
   const b = e.target.closest('[data-close],[data-act]'); if (!b) return;
   if (b.hasAttribute('data-close')) return closeModal();
   const a = b.dataset.act;
-  if (a === 'update') { closeModal(); send('applyUpdate'); }
-  else if (a === 'restart') { closeModal(); send('restartExplorer'); toast('Đang khởi động lại Explorer…'); }
+  if (a === 'restart') { closeModal(); send('restartExplorer'); toast('Đang khởi động lại Explorer…'); }
   else if (a === 'quit') { closeModal(); send('quit'); }
 });
 addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
 function openKeys() {
-  openModal(`<h2>Phím tắt</h2><div class="sub">Dùng trong cửa sổ Explorer có thanh tab MExplorer.</div>
+  openModal(`<h2>Phím tắt</h2><div class="sub">Dùng trong cửa sổ Explorer có thanh tab M Explorer.</div>
     <div class="keys">
       <span><kbd>Ctrl</kbd> <kbd>T</kbd></span><span>Tab mới</span>
       <span><kbd>Ctrl</kbd> <kbd>W</kbd></span><span>Đóng tab (hoặc bấm chuột giữa vào tab)</span>
@@ -128,22 +127,12 @@ function openKeys() {
     </div>`);
 }
 
-async function openWhatsNew() {
-  if (!whatsnew) { try { whatsnew = await (await fetch('whatsnew.json')).json(); } catch { whatsnew = { version: S ? S.version : '', new: [], improved: [], fixed: [] }; } }
-  const w = whatsnew, d = (w.date || '').split('-').reverse().join('/');
-  const g = (t, l) => l && l.length ? `<h3>${t}</h3><ul>${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
-  const u = S && S.update;
-  openModal(`<h2>What's new</h2><div class="sub">v${esc(w.version)}${d ? ' · ' + d : ''}</div>` + g('Mới', w.new) + g('Cải thiện', w.improved) + g('Sửa lỗi', w.fixed) +
-    (u && u.status === 'available' ? `<div class="newv rowb">Có bản mới v${esc(u.version)} <button class="btn primary" data-act="update">Cập nhật</button></div>` : ''));
-}
-
 function confirmBox(title, text, act, label) {
   openModal(`<h2>${title}</h2><div class="sub">${text}</div><div class="rowb" style="justify-content:flex-end;margin-top:16px"><button class="btn" data-close>Huỷ</button><button class="btn primary" data-act="${act}">${label}</button></div>`);
 }
 
 function openPage(p) {
   if (p === 'shortcuts') openKeys();
-  else if (p === 'whatsnew') openWhatsNew();
   else if (p === 'update') { closeModal(); send('checkUpdate'); }
 }
 
@@ -151,11 +140,10 @@ function openPage(p) {
 document.querySelectorAll('[data-opt]').forEach(c => c.addEventListener('change', () => send('setOption', { name: c.dataset.opt, value: c.checked })));
 $('#upd').onclick = () => S && S.update && S.update.status === 'available' ? send('applyUpdate') : send('checkUpdate');
 $('#btnCheck').onclick = () => send('checkUpdate');
-$('#btnWhatsNew').onclick = openWhatsNew;
 $('#btnKeys').onclick = openKeys;
 $('#btnFolderOpt').onclick = () => send('folderOptions');
 $('#btnRestart').onclick = () => confirmBox('Khởi động lại Explorer?', 'Mọi cửa sổ Explorer và thanh taskbar sẽ tắt rồi mở lại trong vài giây.', 'restart', 'Khởi động lại');
-$('#btnQuit').onclick = () => confirmBox('Tắt MExplorer?', 'Thanh tab và bookmark sẽ được gỡ khỏi các cửa sổ Explorer. Lần mở máy sau MExplorer sẽ tự chạy lại nếu đang bật "Khởi động cùng Windows".', 'quit', 'Tắt');
+$('#btnQuit').onclick = () => confirmBox('Tắt M Explorer?', 'Thanh tab và bookmark sẽ được gỡ khỏi các cửa sổ Explorer. Lần mở máy sau M Explorer sẽ tự chạy lại nếu đang bật "Khởi động cùng Windows".', 'quit', 'Tắt');
 document.querySelectorAll('.winbtns button').forEach(b => b.onclick = () => send('win', { action: b.dataset.win }));
 addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault(); });
 

@@ -34,7 +34,7 @@ public sealed class SettingsForm : Form
     SettingsForm(string? page)
     {
         _page = page;
-        Text = "MExplorer";
+        Text = "M Explorer";
         BackColor = Bg;
         _web.DefaultBackgroundColor = Bg;
         StartPosition = FormStartPosition.CenterScreen;
@@ -93,7 +93,7 @@ public sealed class SettingsForm : Form
         catch (Exception ex)
         {
             Log.Write("Settings WebView2: " + ex);
-            MessageBox.Show(this, "Không mở được cửa sổ Cài đặt (thiếu Microsoft Edge WebView2 Runtime).\n\n" + ex.Message, "MExplorer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "Không mở được cửa sổ Cài đặt (thiếu Microsoft Edge WebView2 Runtime).\n\n" + ex.Message, "M Explorer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             Close();
         }
     }

@@ -1,4 +1,4 @@
-# MExplorer
+# M Explorer
 
 Thanh tab và thanh bookmark kiểu Clover cho Explorer gốc của Windows 10.
 

@@ -55,7 +55,7 @@ jobs:
         if: steps.ver.outputs.release == 'yes' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]'))
         shell: pwsh
         run: |
-          $w = Get-Content src/MExplorer/wwwroot/whatsnew.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $w = Get-Content release-notes.json -Raw -Encoding UTF8 | ConvertFrom-Json
           $out = @()
           foreach ($g in @(@('Mới', $w.new), @('Cải thiện', $w.improved), @('Sửa lỗi', $w.fixed))) {
             if ($g[1] -and $g[1].Count) { $out += "### $($g[0])"; $g[1] | ForEach-Object { $out += "- $_" }; $out += '' }
@@ -72,8 +72,8 @@ jobs:
           vpk download github --repoUrl $env:REPO_URL --token $env:GH_TOKEN
           if ($LASTEXITCODE -ne 0) { Write-Host 'No previous release to download (ok)'; $global:LASTEXITCODE = 0 }
           vpk pack --packId MExplorer --packVersion ${{ steps.ver.outputs.version }} --packDir publish --mainExe MExplorer.exe `
-            --packTitle MExplorer --packAuthors Mondiro --icon src/MExplorer/app.ico --framework webview2 --releaseNotes release-notes.md
+            --packTitle "M Explorer" --packAuthors Mondiro --icon src/MExplorer/app.ico --framework webview2 --releaseNotes release-notes.md
           if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
           vpk upload github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --publish `
-            --releaseName "MExplorer v${{ steps.ver.outputs.version }}" --tag "v${{ steps.ver.outputs.version }}" --targetCommitish ${{ github.sha }}
+            --releaseName "M Explorer v${{ steps.ver.outputs.version }}" --tag "v${{ steps.ver.outputs.version }}" --targetCommitish ${{ github.sha }}
           if ($LASTEXITCODE -ne 0) { throw 'vpk upload failed' }

@@ -875,7 +875,7 @@ static void OpenBookmark(Frame* f, int i, bool newTab)
     std::wstring path;
     { std::lock_guard<std::mutex> lk(g_mx); if (i < 0 || i >= (int)g_bookmarks.size()) return; path = g_bookmarks[i].path; }
     PIDLIST_ABSOLUTE p = ParsePath(path);
-    if (!p) { MessageBoxW(f->hwnd, (L"Không tìm thấy thư mục:\n" + path).c_str(), L"MExplorer", MB_ICONWARNING); return; }
+    if (!p) { MessageBoxW(f->hwnd, (L"Không tìm thấy thư mục:\n" + path).c_str(), L"M Explorer", MB_ICONWARNING); return; }
     if (newTab) AddTab(f, p, true);
     else { Browse(f, p); ILFree(p); }
 }
@@ -940,9 +940,8 @@ static void ShowLogoMenu(Frame* f)
     AppendMenuW(m, MF_STRING, 3, L"Phím tắt");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, 4, upd.c_str());
-    AppendMenuW(m, MF_STRING, 5, L"What's new");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    std::wstring ver = L"MExplorer v" + RegStr(L"Version") + L" · Created by Mondiro";
+    std::wstring ver = L"M Explorer v" + RegStr(L"Version") + L" · Created by Mondiro";
     AppendMenuW(m, MF_STRING | MF_GRAYED, 9, ver.c_str());
     int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, scr.x, scr.y, 0, f->bar, nullptr);
     DestroyMenu(m);
@@ -952,7 +951,6 @@ static void ShowLogoMenu(Frame* f)
     case 2: ToggleBookmark(f); break;
     case 3: LaunchHost(L"--shortcuts"); break;
     case 4: LaunchHost(L"--check-update"); break;
-    case 5: LaunchHost(L"--whatsnew"); break;
     }
 }
 

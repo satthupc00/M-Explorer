@@ -12,8 +12,9 @@
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <AssemblyName>MExplorer</AssemblyName>
     <RootNamespace>MExplorer</RootNamespace>
-    <Version>2.0.4</Version>
-    <Product>MExplorer</Product>
+    <Version>2.0.5</Version>
+    <Product>M Explorer</Product>
+    <AssemblyTitle>M Explorer</AssemblyTitle>
     <Company>Mondiro</Company>
     <Copyright>Created by Mondiro</Copyright>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

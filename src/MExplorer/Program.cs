@@ -20,7 +20,7 @@ static class Program
         {
             var a = args[i];
             if (a == "--smoke" && i + 1 < args.Length) App.SmokeDir = args[++i];
-            else if (a is "--settings" or "--shortcuts" or "--whatsnew" or "--check-update" or "--background" or "--quit") command = a;
+            else if (a is "--settings" or "--shortcuts" or "--check-update" or "--background" or "--quit") command = a;
             else if (!a.StartsWith("--")) openPath = a;
         }
         if (App.SmokeDir != null) Log.Dir = App.SmokeDir;
@@ -52,20 +52,11 @@ static class Program
         App.Injector.Start();
         SingleInstance.Listen(cmd => { try { host.BeginInvoke(() => Run(cmd)); } catch { } });
 
-        // kiểm tra cập nhật lúc mở và mỗi 6 giờ
-        _ = App.Updater.CheckAsync();
-        var updTimer = new System.Windows.Forms.Timer { Interval = 6 * 3600 * 1000 };
-        updTimer.Tick += (_, _) => _ = App.Updater.CheckAsync();
-        updTimer.Start();
+        // chỉ kiểm tra cập nhật khi người dùng bấm nút; xóa trạng thái của lần chạy trước để thanh tab không hiện chấm
+        App.SetStr("UpdateStatus", ""); App.SetStr("NewVersion", "");
 
-        // lần đầu cài / vừa lên bản mới → mở Cài đặt + What's new
-        bool newVersion = App.GetStr("SeenVersion") != App.Version;
-        if (App.SmokeDir == null)
-        {
-            if (_firstRun) command = "--settings";
-            else if (newVersion && command == "--background") command = "--whatsnew";
-            App.SetStr("SeenVersion", App.Version);
-        }
+        // lần đầu cài → mở Cài đặt
+        if (App.SmokeDir == null && _firstRun) command = "--settings";
         Log.Write($"HOST READY v{App.Version} command={command}");
         if (command != "--background") host.BeginInvoke(() => Run(command));
 
@@ -88,7 +79,6 @@ static class Program
         {
             case "--settings": SettingsForm.Open(null); break;
             case "--shortcuts": SettingsForm.Open("shortcuts"); break;
-            case "--whatsnew": SettingsForm.Open("whatsnew"); break;
             case "--check-update": SettingsForm.Open("update"); break;
             case "--quit": Quit(); break;
         }
