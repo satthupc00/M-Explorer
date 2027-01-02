@@ -1,11 +1,9 @@
 {
-  "version": "2.0.5",
-  "date": "2027-01-01",
+  "version": "2.0.6",
+  "date": "2027-01-02",
   "new": [],
   "improved": [
-    "Đổi tên app thành M Explorer, dữ liệu và cài đặt cũ giữ nguyên",
-    "App chỉ kiểm tra bản mới khi bạn bấm nút kiểm tra cập nhật, không tự hiện thông báo",
-    "Gọn hơn: bỏ bảng What's new"
+    "Tự tạo lại shortcut trong Start Menu nếu bị mất, để gõ tên app là tìm ra"
   ],
   "fixed": []
 }

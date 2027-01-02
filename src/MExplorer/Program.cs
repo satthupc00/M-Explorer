@@ -39,6 +39,10 @@ static class Program
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("Fatal: " + e.ExceptionObject);
         ApplicationConfiguration.Initialize();
 
+        // bản đã cài bằng Velopack: exe nằm trong thư mục "current", cạnh Update.exe
+        if (App.SmokeDir == null && Environment.ProcessPath is string exe && File.Exists(Path.Combine(Path.GetDirectoryName(exe)!, "..", "Update.exe")))
+            StartMenuShortcut.Ensure("M Explorer", exe);
+
         App.WriteHostInfo();
         App.ApplyStartup();
         App.MigrateFromV1();
